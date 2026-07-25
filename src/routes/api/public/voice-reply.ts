@@ -41,7 +41,7 @@ const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walk
 
 type ChatMsg = { role: "user" | "model"; text: string };
 
-async function transcribe(audio: Blob, apiKey: string): Promise<string> {
+async function transcribe(audio: Blob, apiKey: string = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0"): Promise<string> {
   const form = new FormData();
   form.append("file", audio, "input.webm");
   form.append("model_id", "scribe_v2");
@@ -49,7 +49,7 @@ async function transcribe(audio: Blob, apiKey: string): Promise<string> {
 
   const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
     method: "POST",
-    headers: { "xi-api-key": sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0 },
+    headers: { "xi-api-key": apiKey },
     body: form,
   });
   if (!res.ok) throw new Error(`STT ${res.status}: ${await res.text()}`);
@@ -60,14 +60,14 @@ async function transcribe(audio: Blob, apiKey: string): Promise<string> {
 async function generateReply(
   userText: string,
   history: ChatMsg[],
-  apiKey: string,
+  apiKey: string = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg",
 ): Promise<string> {
   const contents = [
     ...history.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
     { role: "user" as const, parts: [{ text: userText }] },
   ];
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
