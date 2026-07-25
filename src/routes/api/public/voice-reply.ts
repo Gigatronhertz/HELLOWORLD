@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
+const HARDCODED_ELEVENLABS_API_KEY = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0";
+const HARDCODED_GEMINI_API_KEY = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg";
 const SYSTEM_PROMPT = `You are Kate, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
 
 INTRODUCE YOURSELF:
@@ -41,7 +43,13 @@ const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walk
 
 type ChatMsg = { role: "user" | "model"; text: string };
 
-async function transcribe(audio: Blob, apiKey: string = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0"): Promise<string> {
+function resolveApiKey(envName: string, fallbackKey: string): string {
+  const fromEnv = process.env?.[envName] ?? process.env?.[envName.toLowerCase()] ?? "";
+  const cleanedValue = fromEnv.trim();
+  return cleanedValue || fallbackKey;
+}
+
+async function transcribe(audio: Blob, apiKey: string = HARDCODED_ELEVENLABS_API_KEY): Promise<string> {
   const form = new FormData();
   form.append("file", audio, "input.webm");
   form.append("model_id", "scribe_v2");
@@ -60,7 +68,7 @@ async function transcribe(audio: Blob, apiKey: string = "sk_83094ccdb7da07937afb
 async function generateReply(
   userText: string,
   history: ChatMsg[],
-  apiKey: string = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg",
+  apiKey: string = HARDCODED_GEMINI_API_KEY,
 ): Promise<string> {
   const contents = [
     ...history.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
@@ -121,11 +129,8 @@ export const Route = createFileRoute("/api/public/voice-reply")({
     handlers: {
       POST: async ({ request }) => {
         try {
-          const elevenKey = process.env.ELEVENLABS_API_KEY;
-          const geminiKey = process.env.GEMINI_API_KEY;
-          if (!elevenKey || !geminiKey) {
-            return Response.json({ error: "Missing API keys" }, { status: 500 });
-          }
+          const elevenKey = resolveApiKey("ELEVENLABS_API_KEY", HARDCODED_ELEVENLABS_API_KEY);
+          const geminiKey = resolveApiKey("GEMINI_API_KEY", HARDCODED_GEMINI_API_KEY);
 
           const contentType = request.headers.get("content-type") || "";
           let userText = "";
