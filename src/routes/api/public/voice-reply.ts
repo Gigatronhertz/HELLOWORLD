@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const HARDCODED_ELEVENLABS_API_KEY = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0";
-const HARDCODED_GEMINI_API_KEY = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg";
+const HARDCODED_ELEVENLABS_API_KEY = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb";
+const HARDCODED_GEMINI_API_KEY = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHA";
 const SYSTEM_PROMPT = `You are Kate, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
 
 INTRODUCE YOURSELF:
