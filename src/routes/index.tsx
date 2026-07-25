@@ -295,7 +295,7 @@ function LiveVoiceCall() {
 
   const playGreeting = async () => {
     try {
-      const res = await fetch("/api/public/voice-reply", {
+      const res = await fetch("/api/voice-reply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "greet", history: [] }),
@@ -544,7 +544,7 @@ function LiveVoiceCall() {
       });
       form.append("history", JSON.stringify(history));
 
-      const res = await fetch("/api/public/voice-reply", {
+      const res = await fetch("/api/voice-reply", {
         method: "POST",
         body: form,
       });
