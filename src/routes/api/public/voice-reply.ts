@@ -1,8 +1,8 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const HARDCODED_ELEVENLABS_API_KEY = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb";
-const HARDCODED_GEMINI_API_KEY = "AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHA";
 const SYSTEM_PROMPT = `You are Kate, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
 
 INTRODUCE YOURSELF:
@@ -43,13 +43,45 @@ const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walk
 
 type ChatMsg = { role: "user" | "model"; text: string };
 
-function resolveApiKey(envName: string, fallbackKey: string): string {
-  const fromEnv = process.env?.[envName] ?? process.env?.[envName.toLowerCase()] ?? "";
-  const cleanedValue = fromEnv.trim();
-  return cleanedValue || fallbackKey;
+function loadEnvFile() {
+  const envValues: Record<string, string> = {};
+  const candidates = [".env.local", ".env"];
+
+  for (const relativePath of candidates) {
+    const absolutePath = resolve(process.cwd(), relativePath);
+    if (!existsSync(absolutePath)) continue;
+
+    for (const line of readFileSync(absolutePath, "utf8").split(/\r?\n/)) {
+      const trimmedLine = line.trim();
+      if (!trimmedLine || trimmedLine.startsWith("#")) continue;
+
+      const separatorIndex = trimmedLine.indexOf("=");
+      if (separatorIndex === -1) continue;
+
+      const key = trimmedLine.slice(0, separatorIndex).trim();
+      const rawValue = trimmedLine.slice(separatorIndex + 1).trim();
+      const value = rawValue.replace(/^['"]|['"]$/g, "");
+      envValues[key] = value;
+    }
+  }
+
+  return envValues;
 }
 
-async function transcribe(audio: Blob, apiKey: string = HARDCODED_ELEVENLABS_API_KEY): Promise<string> {
+const ENV_VALUES = loadEnvFile();
+
+function resolveApiKey(envName: string): string {
+  const candidates = [
+    process.env?.[envName],
+    process.env?.[envName.toLowerCase()],
+    ENV_VALUES[envName],
+    ENV_VALUES[envName.toLowerCase()],
+  ];
+
+  return candidates.find((value): value is string => Boolean(value && value.trim()))?.trim() ?? "";
+}
+
+async function transcribe(audio: Blob, apiKey: string): Promise<string> {
   const form = new FormData();
   form.append("file", audio, "input.webm");
   form.append("model_id", "scribe_v2");
@@ -65,11 +97,7 @@ async function transcribe(audio: Blob, apiKey: string = HARDCODED_ELEVENLABS_API
   return (json.text ?? "").trim();
 }
 
-async function generateReply(
-  userText: string,
-  history: ChatMsg[],
-  apiKey: string = HARDCODED_GEMINI_API_KEY,
-): Promise<string> {
+async function generateReply(userText: string, history: ChatMsg[], apiKey: string): Promise<string> {
   const contents = [
     ...history.map((m) => ({ role: m.role, parts: [{ text: m.text }] })),
     { role: "user" as const, parts: [{ text: userText }] },
@@ -129,8 +157,18 @@ export const Route = createFileRoute("/api/public/voice-reply")({
     handlers: {
       POST: async ({ request }) => {
         try {
-          const elevenKey = resolveApiKey("ELEVENLABS_API_KEY", HARDCODED_ELEVENLABS_API_KEY);
-          const geminiKey = resolveApiKey("GEMINI_API_KEY", HARDCODED_GEMINI_API_KEY);
+          const elevenKey = resolveApiKey("ELEVENLABS_API_KEY");
+          const geminiKey = resolveApiKey("GEMINI_API_KEY");
+
+          if (!elevenKey || !geminiKey) {
+            return Response.json(
+              {
+                error:
+                  "Missing API keys. Add ELEVENLABS_API_KEY and GEMINI_API_KEY to .env.local or your shell environment.",
+              },
+              { status: 500 },
+            );
+          }
 
           const contentType = request.headers.get("content-type") || "";
           let userText = "";
