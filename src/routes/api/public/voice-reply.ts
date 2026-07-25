@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
@@ -43,45 +41,7 @@ const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walk
 
 type ChatMsg = { role: "user" | "model"; text: string };
 
-function loadEnvFile() {
-  const envValues: Record<string, string> = {};
-  const candidates = [".env.local", ".env"];
-
-  for (const relativePath of candidates) {
-    const absolutePath = resolve(process.cwd(), relativePath);
-    if (!existsSync(absolutePath)) continue;
-
-    for (const line of readFileSync(absolutePath, "utf8").split(/\r?\n/)) {
-      const trimmedLine = line.trim();
-      if (!trimmedLine || trimmedLine.startsWith("#")) continue;
-
-      const separatorIndex = trimmedLine.indexOf("=");
-      if (separatorIndex === -1) continue;
-
-      const key = trimmedLine.slice(0, separatorIndex).trim();
-      const rawValue = trimmedLine.slice(separatorIndex + 1).trim();
-      const value = rawValue.replace(/^['"]|['"]$/g, "");
-      envValues[key] = value;
-    }
-  }
-
-  return envValues;
-}
-
-const ENV_VALUES = loadEnvFile();
-
-function resolveApiKey(envName: string): string {
-  const candidates = [
-    process.env?.[envName],
-    process.env?.[envName.toLowerCase()],
-    ENV_VALUES[envName],
-    ENV_VALUES[envName.toLowerCase()],
-  ];
-
-  return candidates.find((value): value is string => Boolean(value && value.trim()))?.trim() ?? "";
-}
-
-async function transcribe(audio: Blob, apiKey: string): Promise<string> {
+async function transcribe(audio: Blob, apiKey: string = "sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0"): Promise<string> {
   const form = new FormData();
   form.append("file", audio, "input.webm");
   form.append("model_id", "scribe_v2");
@@ -157,8 +117,8 @@ export const Route = createFileRoute("/api/public/voice-reply")({
     handlers: {
       POST: async ({ request }) => {
         try {
-          const elevenKey = resolveApiKey("ELEVENLABS_API_KEY");
-          const geminiKey = resolveApiKey("GEMINI_API_KEY");
+          const elevenKey = process.env.ELEVENLABS_API_KEY;
+          const geminiKey = process.env.GEMINI_API_KEY;
 
           if (!elevenKey || !geminiKey) {
             return Response.json(
