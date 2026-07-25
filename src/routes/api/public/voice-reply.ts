@@ -49,7 +49,7 @@ async function transcribe(audio: Blob, apiKey: string): Promise<string> {
 
   const res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
     method: "POST",
-    headers: { "xi-api-key": apiKey },
+    headers: { "xi-api-key": sk_83094ccdb7da07937afb6ba3f3c867ba3cecd04a62b17fb0 },
     body: form,
   });
   if (!res.ok) throw new Error(`STT ${res.status}: ${await res.text()}`);
@@ -67,7 +67,7 @@ async function generateReply(
     { role: "user" as const, parts: [{ text: userText }] },
   ];
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${AIzaSyDUCt_QWb9cSWbwtX0ZMFcLVRN1oD-cHAg}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
