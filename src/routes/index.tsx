@@ -545,42 +545,110 @@ function LiveVoiceCall() {
       });
       form.append("history", JSON.stringify(history));
       form.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
+      form.append("responseMode", "fast");
 
-      const res = await fetch("/api/public/voice-reply", {
+      const prefillRes = await fetch("/api/public/voice-reply", {
         method: "POST",
         body: form,
       });
-      const data = (await res.json()) as {
+      const prefillData = (await prefillRes.json()) as {
         userText?: string;
         replyText?: string;
         audioBase64?: string;
         error?: string;
+        followUp?: boolean;
       };
 
       if (!activeRef.current) return;
 
-      if (!res.ok || !data.audioBase64) {
-        if (data.error && !/No speech detected/i.test(data.error)) {
-          setErrorMsg(data.error);
+      if (!prefillRes.ok || !prefillData.audioBase64) {
+        if (prefillData.error && !/No speech detected/i.test(prefillData.error)) {
+          setErrorMsg(prefillData.error);
         }
         afterHelloSpoke();
         return;
       }
 
-      const replyText = data.replyText ?? "";
+      const fillerText = prefillData.replyText ?? "One moment, I’m getting that ready for you.";
+      const userText = prefillData.userText ?? "";
       setTurns((prev) => [
         ...prev,
-        { who: "CALLER", text: data.userText ?? "" },
-        { who: "HELLO", text: replyText },
+        { who: "CALLER", text: userText },
+        { who: "HELLO", text: fillerText },
       ]);
-      currentReplyRef.current = { text: replyText };
+      currentReplyRef.current = { text: fillerText };
 
-      const audio = new Audio(`data:audio/mpeg;base64,${data.audioBase64}`);
+      const audio = new Audio(`data:audio/mpeg;base64,${prefillData.audioBase64}`);
       audioRef.current = audio;
+      const playFullReply = async () => {
+        if (!activeRef.current) return;
+        currentReplyRef.current = null;
+        if (!prefillData.followUp) {
+          afterHelloSpoke();
+          return;
+        }
+
+        try {
+          const followUpForm = new FormData();
+          followUpForm.append("history", JSON.stringify(history));
+          followUpForm.append("mode", "reply");
+          followUpForm.append("responseMode", "full");
+          followUpForm.append("userText", userText);
+
+          const fullRes = await fetch("/api/public/voice-reply", {
+            method: "POST",
+            body: followUpForm,
+          });
+          const fullData = (await fullRes.json()) as {
+            replyText?: string;
+            audioBase64?: string;
+            error?: string;
+          };
+
+          if (!activeRef.current) return;
+          if (!fullRes.ok || !fullData.audioBase64) {
+            if (fullData.error && !/No speech detected/i.test(fullData.error)) {
+              setErrorMsg(fullData.error);
+            }
+            afterHelloSpoke();
+            return;
+          }
+
+          const replyText = fullData.replyText ?? "";
+          setTurns((prev) => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (last?.who === "HELLO" && last.text === fillerText) {
+              next[next.length - 1] = { who: "HELLO", text: replyText };
+            } else {
+              next.push({ who: "HELLO", text: replyText });
+            }
+            return next;
+          });
+          currentReplyRef.current = { text: replyText };
+
+          const fullAudio = new Audio(`data:audio/mpeg;base64,${fullData.audioBase64}`);
+          audioRef.current = fullAudio;
+          const resume = () => {
+            if (!activeRef.current) return;
+            currentReplyRef.current = null;
+            afterHelloSpoke();
+          };
+          fullAudio.onended = resume;
+          fullAudio.onerror = resume;
+          setStatus("speaking");
+          await fullAudio.play().catch(resume);
+        } catch (err) {
+          if (!activeRef.current) return;
+          setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
+          afterHelloSpoke();
+        }
+      };
+
       const resume = () => {
         if (!activeRef.current) return;
         currentReplyRef.current = null;
-        afterHelloSpoke();
+        void playFullReply();
       };
       audio.onended = resume;
       audio.onerror = resume;

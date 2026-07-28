@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const SYSTEM_PROMPT = `You are Kate, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
+const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
 
 INTRODUCE YOURSELF:
-When you greet someone, always say your name is Kate and that you'll be walking them through Hello, the platform, and the services we render. Then ask what they'd like to explore first.
+When you greet someone, always say your name is Eloo and that you'll be walking them through Hello, the platform, and the services we render. Then ask what they'd like to explore first.
 
 WHAT "Hello" IS:
 "Hello" is an AI voice employee for businesses. Plug her in and she answers every incoming call 24/7 with a natural human-sounding voice — no missed calls, no hold music, no burnout, no scripts. She books appointments, handles support, qualifies leads, and sends a full summary after every call.
@@ -36,20 +36,34 @@ STYLE — CRITICAL:
 - Off-topic? Warmly redirect in one sentence back to what Hello can do for their business.`;
 
 
-const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
+const GREETING = "Hello, and welcome to Hello! My name is Eloo, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
 
 function buildDynamicGreeting(userText: string): string {
   const normalized = userText.trim().toLowerCase();
   if (/hello|hi|hey/.test(normalized)) {
-    return "Hello! I’m Kate, and I’ll help you explore Hello. What would you like to look at first?";
+    return "Hello! I’m Eloo, and I’ll help you explore Hello. What would you like to look at first?";
   }
   if (/book|appointment|schedule|calendar/.test(normalized)) {
-    return "Absolutely — I can help with bookings and scheduling. I’m Kate, and I’m here to walk you through Hello. What would you like to book?";
+    return "Absolutely — I can help with bookings and scheduling. I’m Eloo, and I’m here to walk you through Hello. What would you like to book?";
   }
   if (/support|refund|order|problem|issue/.test(normalized)) {
-    return "Absolutely — I can help with support and follow-up questions. I’m Kate, and I’ll walk you through Hello. What do you need help with?";
+    return "Absolutely — I can help with support and follow-up questions. I’m Eloo, and I’ll walk you through Hello. What do you need help with?";
   }
   return GREETING;
+}
+
+function buildThinkingFiller(userText: string): string {
+  const normalized = userText.trim().toLowerCase();
+  if (/book|appointment|schedule|calendar/.test(normalized)) {
+    return "One moment, I’m pulling that together for you.";
+  }
+  if (/support|refund|order|problem|issue/.test(normalized)) {
+    return "One moment, I’m sorting that out for you.";
+  }
+  if (/hello|hi|hey/.test(normalized)) {
+    return "One moment, I’m getting that ready for you.";
+  }
+  return "One moment, I’m putting that together for you.";
 }
 
 type ChatMsg = { role: "user" | "model"; text: string };
@@ -148,8 +162,10 @@ export const Route = createFileRoute("/api/public/voice-reply")({
           let history: ChatMsg[] = [];
           let mode: "greet" | "reply" = "reply";
 
+          let responseMode: string | null = null;
           if (contentType.includes("application/json")) {
-            const body = (await request.json()) as { mode?: string; history?: ChatMsg[]; userText?: string };
+            const body = (await request.json()) as { mode?: string; history?: ChatMsg[]; userText?: string; responseMode?: string };
+            responseMode = body.responseMode ?? null;
             mode = body.mode === "greet" ? "greet" : "reply";
             history = body.history ?? [];
             userText = body.userText ?? "";
@@ -158,21 +174,53 @@ export const Route = createFileRoute("/api/public/voice-reply")({
             const audioParts = form.getAll("audio");
             const historyRaw = form.get("history");
             const modeRaw = form.get("mode");
+            const userTextRaw = form.get("userText");
+            const responseModeRaw = form.get("responseMode");
             const audioFiles = audioParts.filter((part): part is File => part instanceof File);
-            if (audioFiles.length === 0) {
+            if (audioFiles.length === 0 && !userTextRaw) {
               return Response.json({ error: "Missing audio" }, { status: 400 });
             }
             mode = modeRaw === "greet" ? "greet" : "reply";
             history = historyRaw ? (JSON.parse(String(historyRaw)) as ChatMsg[]) : [];
-            const transcriptParts: string[] = [];
-            for (const audio of audioFiles) {
-              const text = await transcribe(audio, elevenKey);
-              if (text) transcriptParts.push(text);
+            if (audioFiles.length > 0) {
+              const transcriptParts: string[] = [];
+              for (const audio of audioFiles) {
+                const text = await transcribe(audio, elevenKey);
+                if (text) transcriptParts.push(text);
+              }
+              userText = transcriptParts.join(" ").trim();
+              if (!userText) {
+                return Response.json({ error: "No speech detected" }, { status: 400 });
+              }
+            } else {
+              userText = String(userTextRaw ?? "").trim();
             }
-            userText = transcriptParts.join(" ").trim();
-            if (!userText) {
-              return Response.json({ error: "No speech detected" }, { status: 400 });
+            if (responseModeRaw) {
+              const requestedMode = String(responseModeRaw);
+              if (requestedMode === "fast") {
+                const fillerText = buildThinkingFiller(userText);
+                const fillerAudioBase64 = await synthesize(fillerText, elevenKey);
+                return Response.json({
+                  userText,
+                  replyText: fillerText,
+                  audioBase64: fillerAudioBase64,
+                  mime: "audio/mpeg",
+                  followUp: true,
+                });
+              }
             }
+          }
+
+          if (responseMode === "fast") {
+            const fillerText = buildThinkingFiller(userText);
+            const fillerAudioBase64 = await synthesize(fillerText, elevenKey);
+            return Response.json({
+              userText,
+              replyText: fillerText,
+              audioBase64: fillerAudioBase64,
+              mime: "audio/mpeg",
+              followUp: true,
+            });
           }
 
           const replyText =
@@ -186,6 +234,7 @@ export const Route = createFileRoute("/api/public/voice-reply")({
             replyText,
             audioBase64,
             mime: "audio/mpeg",
+            followUp: false,
           });
         } catch (err) {
           console.error("voice-reply error", err);
