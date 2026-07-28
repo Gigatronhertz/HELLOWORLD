@@ -24,6 +24,8 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import click1Src from "@/assets/matthewvakaliuk73627-mouse-click-290204.mp3";
+import click2Src from "@/assets/universfield-computer-mouse-click-352734.mp3";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -113,13 +115,13 @@ function fmt(s: number) {
   return `${m}:${sec.toString().padStart(2, "0")}`;
 }
 
-const SPEECH_START_THRESHOLD = 0.045; // clear voice level needed to start a user turn
-const SPEECH_CONTINUE_THRESHOLD = 0.018; // softer follow-up words still keep the turn alive
-const SEGMENT_SILENCE_MS = 450; // close a small recording segment after a short pause
+const SPEECH_START_THRESHOLD = 0.06; // clear voice level needed to start a user turn
+const SPEECH_CONTINUE_THRESHOLD = 0.03; // softer follow-up words still keep the turn alive
+const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short pause
 const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
-const MIN_SPEECH_MS = 650; // must speak at least this long to count as an utterance
-const BARGE_IN_THRESHOLD = 0.03; // lower threshold so a normal voice can interrupt HELLO
-const BARGE_IN_SUSTAIN_MS = 400; // interrupt after a short, clear burst of speech
+const MIN_SPEECH_MS = 800; // must speak at least this long to count as an utterance
+const BARGE_IN_THRESHOLD = 0.05; // lower threshold so a normal voice can interrupt HELLO
+const BARGE_IN_SUSTAIN_MS = 600; // interrupt after a short, clear burst of speech
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");
@@ -152,6 +154,7 @@ function LiveVoiceCall() {
   const idleEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingNoiseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingNoiseActiveRef = useRef(false);
+  const typingBuffersRef = useRef<AudioBuffer[]>([]);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -244,6 +247,16 @@ function LiveVoiceCall() {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
       audioCtxRef.current = ctx;
+
+      if (typingBuffersRef.current.length === 0) {
+        try {
+          const b1 = await fetch(click1Src).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b));
+          const b2 = await fetch(click2Src).then(r => r.arrayBuffer()).then(b => ctx.decodeAudioData(b));
+          typingBuffersRef.current = [b1, b2];
+        } catch (e) {
+          console.error("Failed to load typing sounds", e);
+        }
+      }
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -305,36 +318,17 @@ function LiveVoiceCall() {
     const ready = await ensureAudioContextReady();
     if (!ready) return;
 
-    const now = ctx.currentTime;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.025, now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
-    gain.connect(ctx.destination);
-
-    const osc = ctx.createOscillator();
-    osc.type = "square";
-    osc.frequency.setValueAtTime(900 + Math.random() * 500, now);
-    osc.frequency.exponentialRampToValueAtTime(250 + Math.random() * 150, now + 0.1);
-    osc.connect(gain);
-    osc.start(now);
-    osc.stop(now + 0.11);
-
-    const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
-    const noiseData = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < noiseData.length; i += 1) {
-      noiseData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / noiseData.length, 1.6);
+    if (typingBuffersRef.current.length > 0) {
+      const buffer = typingBuffersRef.current[Math.floor(Math.random() * typingBuffersRef.current.length)];
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.4 + Math.random() * 0.3; // Slight volume variation
+      source.playbackRate.value = 0.9 + Math.random() * 0.2; // Slight pitch variation
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      source.start(0);
     }
-    const noiseSource = ctx.createBufferSource();
-    noiseSource.buffer = noiseBuffer;
-    const noiseGain = ctx.createGain();
-    noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.exponentialRampToValueAtTime(0.012, now + 0.008);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
-    noiseSource.connect(noiseGain);
-    noiseGain.connect(ctx.destination);
-    noiseSource.start(now);
-    noiseSource.stop(now + 0.12);
   };
 
   const startTypingNoise = async () => {

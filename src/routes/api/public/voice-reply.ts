@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, enthusiastic, and high-energy — a real human receptionist who loves walking every caller through the platform.
+const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, warm, and professional — a real human receptionist who loves walking every caller through the platform.
 
 INTRODUCE YOURSELF:
 When you greet someone, always say your name is Eloo and that you'll be walking them through Hello, the platform, and the services we render. Then ask what they'd like to explore first.
@@ -28,7 +28,7 @@ STYLE — CRITICAL:
 - Sound like a real human receptionist — warm, natural, descriptive, conversational. Use natural fillers sparingly ("so", "basically", "honestly") and contractions everywhere.
 - Give proper, complete answers. Aim for 2–4 sentences — enough to actually explain, never leaving a thought half-finished. Always finish your sentence with proper punctuation.
 - No over-explaining or filler like "Great question!" — just answer clearly and fully.
-- High energy, cheerful, upbeat — smile through your voice.
+- Calm, soft, relaxed, and cheerful — smile through your voice, but don't be overly enthusiastic.
 - BRAND NAME PRONUNCIATION: The company is called "Hello" and it's a proper noun. Every single time you say the brand, wrap it in commas or follow it with a period so it stands on its own and doesn't fuse with the next word. Examples: "Hello, is an AI voice employee that…", "Welcome to Hello. It's built to…", "with Hello, you get…". Never write "Hello is" or "Hello can" without a comma right after the brand.
 - No bullet points, no markdown, no headers — just spoken language.
 - Never say "as an AI" or apologize for being AI. You ARE Kate from Hello. Own it.
@@ -36,12 +36,12 @@ STYLE — CRITICAL:
 - Off-topic? Warmly redirect in one sentence back to what Hello can do for their business.`;
 
 
-const GREETING = "Hello, and welcome to Hello! My name is Eloo, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
+const GREETING = "Hi, how are you doing? I'm Eloo, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
 
 function buildDynamicGreeting(userText: string): string {
   const normalized = userText.trim().toLowerCase();
   if (/hello|hi|hey/.test(normalized)) {
-    return "Hello! I’m Eloo, and I’ll help you explore Hello. What would you like to look at first?";
+    return "Hi, how are you doing? I’m Eloo, and I’ll help you explore Hello. What would you like to look at first?";
   }
   if (/book|appointment|schedule|calendar/.test(normalized)) {
     return "Absolutely — I can help with bookings and scheduling. I’m Eloo, and I’m here to walk you through Hello. What would you like to book?";
@@ -53,33 +53,12 @@ function buildDynamicGreeting(userText: string): string {
 }
 
 function buildThinkingFiller(userText: string): string {
-  const normalized = userText.trim().toLowerCase();
-  const bookingPhrases = [
-    "Hold on, just a moment, let me get the info for you.",
-    "Just a moment, I’m pulling that together for you.",
-    "One moment, I’m grabbing the details for you.",
+  const subtlePhrases = [
+    "Uhm...",
+    "Hmm...",
+    "Ah...",
   ];
-  const supportPhrases = [
-    "Hold on, just a moment, let me get the info for you.",
-    "Just a moment, I’m sorting that out for you.",
-    "One moment, I’m looking into that for you.",
-  ];
-  const greetingPhrases = [
-    "Hold on, just a moment, let me get the info for you.",
-    "Just a moment, I’m getting that ready for you.",
-    "One moment, I’m putting that together for you.",
-  ];
-
-  if (/book|appointment|schedule|calendar/.test(normalized)) {
-    return bookingPhrases[Math.floor(Math.random() * bookingPhrases.length)];
-  }
-  if (/support|refund|order|problem|issue/.test(normalized)) {
-    return supportPhrases[Math.floor(Math.random() * supportPhrases.length)];
-  }
-  if (/hello|hi|hey/.test(normalized)) {
-    return greetingPhrases[Math.floor(Math.random() * greetingPhrases.length)];
-  }
-  return greetingPhrases[Math.floor(Math.random() * greetingPhrases.length)];
+  return subtlePhrases[Math.floor(Math.random() * subtlePhrases.length)];
 }
 
 type ChatMsg = { role: "user" | "model"; text: string };
@@ -146,7 +125,7 @@ async function synthesize(text: string, apiKey: string): Promise<string> {
       body: JSON.stringify({
         text: prepareForTts(text),
         model_id: "eleven_turbo_v2_5",
-        voice_settings: { stability: 0.8, similarity_boost: 0.7, style: 0.2, use_speaker_boost: true },
+        voice_settings: { stability: 0.5, similarity_boost: 0.7, style: 0.0, use_speaker_boost: true },
       }),
     },
   );
@@ -214,6 +193,18 @@ export const Route = createFileRoute("/api/public/voice-reply")({
             if (responseModeRaw) {
               const requestedMode = String(responseModeRaw);
               if (requestedMode === "fast") {
+                const normalized = userText.trim().toLowerCase();
+                if (/^(hello|hi|hey|hi there|hello there)$/.test(normalized)) {
+                  const replyText = buildDynamicGreeting(userText);
+                  const audioBase64 = await synthesize(replyText, elevenKey);
+                  return Response.json({
+                    userText,
+                    replyText,
+                    audioBase64,
+                    mime: "audio/mpeg",
+                    followUp: false,
+                  });
+                }
                 const fillerText = buildThinkingFiller(userText);
                 const fillerAudioBase64 = await synthesize(fillerText, elevenKey);
                 return Response.json({
@@ -228,6 +219,18 @@ export const Route = createFileRoute("/api/public/voice-reply")({
           }
 
           if (responseMode === "fast") {
+            const normalized = userText.trim().toLowerCase();
+            if (/^(hello|hi|hey|hi there|hello there)$/.test(normalized)) {
+              const replyText = buildDynamicGreeting(userText);
+              const audioBase64 = await synthesize(replyText, elevenKey);
+              return Response.json({
+                userText,
+                replyText,
+                audioBase64,
+                mime: "audio/mpeg",
+                followUp: false,
+              });
+            }
             const fillerText = buildThinkingFiller(userText);
             const fillerAudioBase64 = await synthesize(fillerText, elevenKey);
             return Response.json({
