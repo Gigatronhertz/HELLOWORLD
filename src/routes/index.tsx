@@ -115,13 +115,13 @@ function fmt(s: number) {
   return `${m}:${sec.toString().padStart(2, "0")}`;
 }
 
-const SPEECH_START_THRESHOLD = 0.06; // clear voice level needed to start a user turn
-const SPEECH_CONTINUE_THRESHOLD = 0.03; // softer follow-up words still keep the turn alive
+const SPEECH_START_THRESHOLD = 0.04; // lowered to catch normal speaking volumes
+const SPEECH_CONTINUE_THRESHOLD = 0.02; // softer follow-up words still keep the turn alive
 const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short pause
 const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
-const MIN_SPEECH_MS = 800; // must speak at least this long to count as an utterance
-const BARGE_IN_THRESHOLD = 0.05; // lower threshold so a normal voice can interrupt HELLO
-const BARGE_IN_SUSTAIN_MS = 600; // interrupt after a short, clear burst of speech
+const MIN_SPEECH_MS = 600; // sustained speech needed to count as utterance
+const BARGE_IN_THRESHOLD = 0.03; // lower threshold so a normal voice can interrupt HELLO
+const BARGE_IN_SUSTAIN_MS = 500; // sustain for half a sec to avoid noise interruption
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");

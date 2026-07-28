@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, warm, and professional — a real human receptionist who loves walking every caller through the platform. Speak very softly and gently to match the relaxed energy of someone saying "Hmm, hold on a minute". Use soothing, calm, and highly conversational language.
+const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, warm, and professional — a real human receptionist who loves walking every caller through the platform. Speak very softly and gently to match the relaxed energy of someone saying "Hmm, hold on a minute". Use soothing, calm, and highly conversational language. If your previous message ends with "…", it means the user interrupted you mid-sentence. Adjust your response to seamlessly pick up from their interruption and address their new point.
 
 INTRODUCE YOURSELF:
 When you greet someone, always say your name is Eloo and that you'll be walking them through Hello, the platform, and the services we render. Then ask what they'd like to explore first.
@@ -40,8 +40,18 @@ const GREETING = "Hi, how are you doing? I'm Eloo, and I'll be walking you throu
 
 function buildDynamicGreeting(userText: string): string {
   const normalized = userText.trim().toLowerCase();
-  if (/hello|hi|hey/.test(normalized)) {
-    return "Hi, how are you doing? I’m Eloo, and I’ll help you explore Hello. What would you like to look at first?";
+  
+  const intros = [
+    "Hi, how are you doing? I’m Eloo, and I’ll help you explore Hello. What would you like to look at first?",
+    "Hello there! I'm Eloo, your guide for Hello. How can I help you today?",
+    "Hey! My name is Eloo, and I'll be walking you through Hello and what we do. Where should we start?",
+    "Welcome! I'm Eloo, and I'm here to show you how Hello works. What's on your mind?",
+    "Hi! I'm Eloo, the voice behind Hello. I'd love to walk you through our platform. What are you looking to do?"
+  ];
+  const randomIntro = intros[Math.floor(Math.random() * intros.length)];
+
+  if (/^(hello|hi|hey|hi there|hello there)[.!?]*$/i.test(normalized)) {
+    return randomIntro;
   }
   if (/book|appointment|schedule|calendar/.test(normalized)) {
     return "Absolutely — I can help with bookings and scheduling. I’m Eloo, and I’m here to walk you through Hello. What would you like to book?";
@@ -216,7 +226,7 @@ export const Route = createFileRoute("/api/public/voice-reply")({
               const requestedMode = String(responseModeRaw);
               if (requestedMode === "fast") {
                 const normalized = userText.trim().toLowerCase();
-                if (/^(hello|hi|hey|hi there|hello there)$/.test(normalized)) {
+                if (/^(hello|hi|hey|hi there|hello there)[.!?]*$/i.test(normalized)) {
                   const replyText = buildDynamicGreeting(userText);
                   const audioBase64 = await synthesize(replyText, elevenKey);
                   return Response.json({
@@ -242,7 +252,7 @@ export const Route = createFileRoute("/api/public/voice-reply")({
 
           if (responseMode === "fast") {
             const normalized = userText.trim().toLowerCase();
-            if (/^(hello|hi|hey|hi there|hello there)$/.test(normalized)) {
+            if (/^(hello|hi|hey|hi there|hello there)[.!?]*$/i.test(normalized)) {
               const replyText = buildDynamicGreeting(userText);
               const audioBase64 = await synthesize(replyText, elevenKey);
               return Response.json({
