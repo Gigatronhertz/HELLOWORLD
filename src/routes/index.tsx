@@ -120,8 +120,8 @@ const SPEECH_CONTINUE_THRESHOLD = 0.02; // softer follow-up words still keep the
 const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short pause
 const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
 const MIN_SPEECH_MS = 600; // sustained speech needed to count as utterance
-const BARGE_IN_THRESHOLD = 0.03; // lower threshold so a normal voice can interrupt HELLO
-const BARGE_IN_SUSTAIN_MS = 220; // sustain for 220ms — fast enough for real speech, immune to transient noise
+const BARGE_IN_THRESHOLD = 0.038; // just below SPEECH_START_THRESHOLD so any detected speech can interrupt
+const BARGE_IN_SUSTAIN_MS = 320; // 320ms of sustained voice triggers interrupt — deliberate but responsive
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");
@@ -661,15 +661,6 @@ function LiveVoiceCall() {
     rafRef.current = requestAnimationFrame(tick);
   };
 
-  const FILLER_PHRASES = [
-    "Hmm, let me get that information for you.",
-    "Hmm, give me a second to pull up the information.",
-    "Hmm, let me get back to you on that.",
-    "Hmm, hold on a minute, please.",
-    "Hmm, give me a second.",
-    "Hmm, let me check on that for you.",
-  ];
-
   const uploadBlobs = async (blobs: Blob[]) => {
     try {
       setStatus("thinking");
@@ -680,28 +671,7 @@ function LiveVoiceCall() {
       }));
       const history = allHistory.slice(-6);
 
-      // ── STEP 1: Immediately play a cached filler (zero server round-trip) ──
-      // Use blob size as a proxy for speech length: small = short query = skip filler
-      const totalSize = blobs.reduce((sum, b) => sum + b.size, 0);
-      const cachedPhrases = FILLER_PHRASES.filter(p => fillerCacheRef.current.has(p));
-      const useFiller = totalSize > 10000 && cachedPhrases.length > 0 && Math.random() > 0.35;
-
-      let chosenFiller = "";
-      let fillerFinished: Promise<void> = Promise.resolve();
-
-      if (useFiller) {
-        chosenFiller = cachedPhrases[Math.floor(Math.random() * cachedPhrases.length)];
-        const fillerAudio = fillerCacheRef.current.get(chosenFiller)!;
-        void startTypingNoise();
-        // Play filler immediately — user hears something before we even hit the network
-        fillerFinished = new Promise<void>(resolve => {
-          currentReplyRef.current = { text: chosenFiller };
-          void playAudioFromBase64(fillerAudio, resolve);
-        });
-        setStatus("speaking");
-      }
-
-      // ── STEP 2: Fire ONE server request (STT + Gemini + TTS) in parallel ──
+      // ── STEP 1: Fire ONE server request (STT + Gemini + TTS) ──
       const form = new FormData();
       blobs.forEach((blob, i) => form.append("audio", blob, `input-${i + 1}.webm`));
       form.append("history", JSON.stringify(history));
@@ -716,8 +686,7 @@ function LiveVoiceCall() {
         })
         .catch(() => null);
 
-      // ── STEP 3: Wait for BOTH filler audio to finish AND full reply to arrive ──
-      const [fullData] = await Promise.all([fullReplyPromise, fillerFinished]);
+      const fullData = await fullReplyPromise;
 
       if (!activeRef.current) return;
 
@@ -729,16 +698,13 @@ function LiveVoiceCall() {
         return;
       }
 
-      // ── STEP 4: Update transcript and play real reply ──
+      // ── STEP 2: Update transcript and play real reply ──
       const { userText, replyText } = fullData;
-      setTurns((prev) => {
-        const withUser = [...prev, { who: "CALLER" as const, text: userText }];
-        // If we showed a filler turn, replace it; otherwise just append
-        if (chosenFiller) {
-          return [...withUser, { who: "HELLO" as const, text: replyText }];
-        }
-        return [...withUser, { who: "HELLO" as const, text: replyText }];
-      });
+      setTurns((prev) => [
+        ...prev,
+        { who: "CALLER" as const, text: userText },
+        { who: "HELLO" as const, text: replyText },
+      ]);
       currentReplyRef.current = { text: replyText };
 
       const resume = () => {
