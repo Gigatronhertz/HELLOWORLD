@@ -160,7 +160,13 @@ function LiveVoiceCall() {
   // Streaming playback state
   const streamingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const streamAbortRef = useRef<AbortController | null>(null);
-  const sentenceScheduleRef = useRef<Array<{ text: string; startAt: number }>>([]);
+  const sentenceScheduleRef = useRef<Array<{
+    text: string;
+    startAt: number;
+    endAt: number;
+    source: AudioBufferSourceNode;
+    isCanned: boolean;
+  }>>([]); 
   // Speculative request: fired immediately when a blob lands, before the idle timer fires
   const speculativeAbortRef = useRef<AbortController | null>(null);
   const speculativeResponseRef = useRef<Promise<Response | null> | null>(null);
@@ -790,9 +796,12 @@ function LiveVoiceCall() {
       setStatus("speaking");
       stopTypingNoise();
 
+      // Track whether we've received the first Gemini chunk (for splice logic)
+      let geminiPhaseStarted = false;
+
       const processChunk = async (line: string) => {
         if (!line.trim() || !activeRef.current) return;
-        let chunk: { userText?: string; text: string; audio: string; final?: boolean };
+        let chunk: { userText?: string; type?: string; text: string; audio: string; final?: boolean };
         try { chunk = JSON.parse(line); } catch { return; }
 
         if (!userTextAdded && chunk.userText) {
@@ -800,7 +809,29 @@ function LiveVoiceCall() {
           userTextAdded = true;
         }
 
+        // Sentinel chunks (no audio, just signals end)
         if (!chunk.audio) return;
+
+        const chunkType = chunk.type ?? "default";
+
+        // ── Splice: first Gemini chunk cancels all future canned sentences ──
+        if (chunkType === "gemini" && !geminiPhaseStarted) {
+          geminiPhaseStarted = true;
+          const now = ctx.currentTime;
+
+          // Cancel all canned sentences that haven't started playing yet
+          const futureCanned = sentenceScheduleRef.current.filter(s => s.isCanned && s.startAt > now);
+          futureCanned.forEach(s => { try { s.source.stop(0); } catch { /* ignore */ } });
+          sentenceScheduleRef.current = sentenceScheduleRef.current.filter(s => !(s.isCanned && s.startAt > now));
+
+          // Adjust scheduleAt to right after the currently-playing canned sentence
+          const playingCanned = sentenceScheduleRef.current
+            .filter(s => s.isCanned && s.startAt <= now)
+            .sort((a, b) => b.startAt - a.startAt)[0];
+          if (playingCanned) {
+            scheduleAt = playingCanned.endAt;
+          }
+        }
 
         fullReplyText += (fullReplyText ? " " : "") + chunk.text;
 
@@ -818,9 +849,10 @@ function LiveVoiceCall() {
         source.buffer = audioBuffer;
         source.connect(ctx.destination);
         const startAt = Math.max(scheduleAt, ctx.currentTime + 0.05);
+        const endAt = startAt + audioBuffer.duration;
         source.start(startAt);
-        sentenceScheduleRef.current.push({ text: chunk.text, startAt });
-        scheduleAt = startAt + audioBuffer.duration;
+        sentenceScheduleRef.current.push({ text: chunk.text, startAt, endAt, source, isCanned: chunkType === "canned" });
+        scheduleAt = endAt;
         streamingSourcesRef.current.push(source);
         currentReplyRef.current = { text: fullReplyText };
       };

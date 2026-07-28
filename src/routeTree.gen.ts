@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiPublicVoiceReplyRouteImport } from './routes/api/public/voice-reply'
+import { Route as ApiPublicVoiceStreamRouteImport } from './routes/api/public/voice-stream'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +23,40 @@ const ApiPublicVoiceReplyRoute = ApiPublicVoiceReplyRouteImport.update({
   path: '/api/public/voice-reply',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicVoiceStreamRoute = ApiPublicVoiceStreamRouteImport.update({
+  id: '/api/public/voice-stream',
+  path: '/api/public/voice-stream',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/public/voice-reply': typeof ApiPublicVoiceReplyRoute
+  '/api/public/voice-stream': typeof ApiPublicVoiceStreamRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/public/voice-reply': typeof ApiPublicVoiceReplyRoute
+  '/api/public/voice-stream': typeof ApiPublicVoiceStreamRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/public/voice-reply': typeof ApiPublicVoiceReplyRoute
+  '/api/public/voice-stream': typeof ApiPublicVoiceStreamRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/public/voice-reply'
+  fullPaths: '/' | '/api/public/voice-reply' | '/api/public/voice-stream'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/public/voice-reply'
-  id: '__root__' | '/' | '/api/public/voice-reply'
+  to: '/' | '/api/public/voice-reply' | '/api/public/voice-stream'
+  id: '__root__' | '/' | '/api/public/voice-reply' | '/api/public/voice-stream'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiPublicVoiceReplyRoute: typeof ApiPublicVoiceReplyRoute
+  ApiPublicVoiceStreamRoute: typeof ApiPublicVoiceStreamRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +75,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicVoiceReplyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/voice-stream': {
+      id: '/api/public/voice-stream'
+      path: '/api/public/voice-stream'
+      fullPath: '/api/public/voice-stream'
+      preLoaderRoute: typeof ApiPublicVoiceStreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiPublicVoiceReplyRoute: ApiPublicVoiceReplyRoute,
+  ApiPublicVoiceStreamRoute: ApiPublicVoiceStreamRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
