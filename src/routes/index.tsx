@@ -115,13 +115,13 @@ function fmt(s: number) {
   return `${m}:${sec.toString().padStart(2, "0")}`;
 }
 
-const SPEECH_START_THRESHOLD = 0.04; // lowered to catch normal speaking volumes
-const SPEECH_CONTINUE_THRESHOLD = 0.02; // softer follow-up words still keep the turn alive
-const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short pause
-const TRANSCRIPTION_IDLE_DELAY_MS = 600; // send to STT after 600ms of silence — fast without cutting off speech
-const MIN_SPEECH_MS = 600; // sustained speech needed to count as utterance
-const BARGE_IN_THRESHOLD = 0.038; // just below SPEECH_START_THRESHOLD so any detected speech can interrupt
-const BARGE_IN_SUSTAIN_MS = 320; // 320ms of sustained voice triggers interrupt — deliberate but responsive
+const SPEECH_START_THRESHOLD = 0.045; // clear voice level needed to start a user turn
+const SPEECH_CONTINUE_THRESHOLD = 0.018; // softer follow-up words still keep the turn alive
+const SEGMENT_SILENCE_MS = 450; // close a small recording segment after a short pause
+const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
+const MIN_SPEECH_MS = 650; // must speak at least this long to count as an utterance
+const BARGE_IN_THRESHOLD = 0.07; // sustained loudness to consider interrupting HELLO
+const BARGE_IN_SUSTAIN_MS = 1100; // full ~1s of sustained speech before we cut her off
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");
@@ -152,25 +152,6 @@ function LiveVoiceCall() {
   const transcriptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordingRef = useRef(false);
   const idleEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingNoiseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingNoiseActiveRef = useRef(false);
-  const typingBuffersRef = useRef<AudioBuffer[]>([]);
-  // Pre-cached filler audio: phrase → base64
-  const fillerCacheRef = useRef<Map<string, string>>(new Map());
-  // Streaming playback state
-  const streamingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const streamAbortRef = useRef<AbortController | null>(null);
-  const sentenceScheduleRef = useRef<Array<{
-    text: string;
-    startAt: number;
-    endAt: number;
-    source: AudioBufferSourceNode;
-    isCanned: boolean;
-  }>>([]); 
-  // Speculative request: fired immediately when a blob lands, before the idle timer fires
-  const speculativeAbortRef = useRef<AbortController | null>(null);
-  const speculativeResponseRef = useRef<Promise<Response | null> | null>(null);
-  const speculativeBlobKeyRef = useRef<string>(""); // fingerprint of blobs used for speculation
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -588,37 +569,11 @@ function LiveVoiceCall() {
     }
   };
 
-  // Fingerprint a set of blobs so we can check if the speculative request is still valid
-  const blobKey = (blobs: Blob[]) => blobs.map(b => `${b.size}`).join("-");
-
   const queueAudioForTranscription = (blob: Blob) => {
-    const newBlobs = [...pendingAudioBlobsRef.current, blob];
-    pendingAudioBlobsRef.current = newBlobs;
+    pendingAudioBlobsRef.current = [...pendingAudioBlobsRef.current, blob];
     if (statusRef.current === "speaking" || statusRef.current === "thinking") return;
     setStatus("listening");
     scheduleTranscriptionAfterPause();
-
-    // ── Speculative request: start the server pipeline immediately ──
-    // By the time the idle timer fires (600ms later), we may already have a
-    // response stream ready to play — saving ~1s from the critical path.
-    speculativeAbortRef.current?.abort();
-    const abortCtrl = new AbortController();
-    speculativeAbortRef.current = abortCtrl;
-    speculativeBlobKeyRef.current = blobKey(newBlobs);
-
-    const speculativeHistory = turnsRef.current
-      .map(t => ({ role: t.who === "CALLER" ? "user" : "model", text: t.text }))
-      .slice(-6);
-    const speculativeForm = new FormData();
-    newBlobs.forEach((b, i) => speculativeForm.append("audio", b, `input-${i + 1}.webm`));
-    speculativeForm.append("history", JSON.stringify(speculativeHistory));
-    speculativeForm.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
-
-    speculativeResponseRef.current = fetch("/api/public/voice-stream", {
-      method: "POST",
-      body: speculativeForm,
-      signal: abortCtrl.signal,
-    }).then(res => (res.ok && res.body ? res : null)).catch(() => null);
   };
 
   const scheduleTranscriptionAfterPause = () => {
@@ -798,167 +753,65 @@ function LiveVoiceCall() {
   const uploadBlobs = async (blobs: Blob[]) => {
     try {
       setStatus("thinking");
-      void startTypingNoise();
 
-      const history = turnsRef.current
-        .map(t => ({ role: t.who === "CALLER" ? "user" : "model", text: t.text }))
-        .slice(-6);
+      const history = turnsRef.current.map((t) => ({
+        role: t.who === "CALLER" ? "user" : "model",
+        text: t.text,
+      }));
 
-      // ── Attach to speculative request if it matches the current blobs ──
-      // If it matches, we fired the server request ~600ms ago and may already
-      // have the stream open — we skip the network wait entirely.
-      const currentKey = blobKey(blobs);
-      const reuseSpeculative = speculativeResponseRef.current !== null
-        && speculativeBlobKeyRef.current === currentKey;
+      const form = new FormData();
+      blobs.forEach((blob, index) => {
+        form.append("audio", blob, `input-${index + 1}.webm`);
+      });
+      form.append("history", JSON.stringify(history));
 
-      let responsePromise: Promise<Response | null>;
+      const res = await fetch("/api/public/voice-reply", {
+        method: "POST",
+        body: form,
+      });
+      const data = (await res.json()) as {
+        userText?: string;
+        replyText?: string;
+        audioBase64?: string;
+        error?: string;
+      };
 
-      if (reuseSpeculative) {
-        responsePromise = speculativeResponseRef.current!;
-        speculativeResponseRef.current = null;
-        speculativeBlobKeyRef.current = "";
-        speculativeAbortRef.current = null; // don't abort — we're using it
-      } else {
-        // Speculative was stale (user said more) — abort it and start fresh
-        speculativeAbortRef.current?.abort();
-        speculativeAbortRef.current = null;
-        speculativeResponseRef.current = null;
-
-        const abortCtrl = new AbortController();
-        streamAbortRef.current = abortCtrl;
-
-        const form = new FormData();
-        blobs.forEach((blob, i) => form.append("audio", blob, `input-${i + 1}.webm`));
-        form.append("history", JSON.stringify(history));
-        form.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
-
-        responsePromise = fetch("/api/public/voice-stream", {
-          method: "POST",
-          body: form,
-          signal: abortCtrl.signal,
-        }).then(res => (res.ok && res.body ? res : null)).catch(() => null);
-      }
-
-      const res = await responsePromise;
       if (!activeRef.current) return;
-      if (!res?.body) {
-        stopTypingNoise();
+
+      if (!res.ok || !data.audioBase64) {
+        if (data.error && !/No speech detected/i.test(data.error)) {
+          setErrorMsg(data.error);
+        }
         afterHelloSpoke();
         return;
       }
 
-      const ctx = audioCtxRef.current!;
-      await ctx.resume();
+      const replyText = data.replyText ?? "";
+      setTurns((prev) => [
+        ...prev,
+        { who: "CALLER", text: data.userText ?? "" },
+        { who: "HELLO", text: replyText },
+      ]);
+      currentReplyRef.current = { text: replyText };
 
-      const reader = res.body.getReader();
-      const textDecoder = new TextDecoder();
-      let lineBuffer = "";
-      let userTextAdded = false;
-      let fullReplyText = "";
-      let scheduleAt = ctx.currentTime + 0.15;
-
-      streamingSourcesRef.current = [];
-      sentenceScheduleRef.current = [];
-      setStatus("speaking");
-      stopTypingNoise();
-
-      // Track whether we've received the first Gemini chunk (for splice logic)
-      let geminiPhaseStarted = false;
-
-      const processChunk = async (line: string) => {
-        if (!line.trim() || !activeRef.current) return;
-        let chunk: { userText?: string; type?: string; text: string; audio: string; final?: boolean };
-        try { chunk = JSON.parse(line); } catch { return; }
-
-        if (!userTextAdded && chunk.userText) {
-          setTurns(prev => [...prev, { who: "CALLER" as const, text: chunk.userText! }]);
-          userTextAdded = true;
-        }
-
-        // Sentinel chunks (no audio, just signals end)
-        if (!chunk.audio) return;
-
-        const chunkType = chunk.type ?? "default";
-
-        // ── Splice: first Gemini chunk cancels all future canned sentences ──
-        if (chunkType === "gemini" && !geminiPhaseStarted) {
-          geminiPhaseStarted = true;
-          const now = ctx.currentTime;
-
-          // Cancel all canned sentences that haven't started playing yet
-          const futureCanned = sentenceScheduleRef.current.filter(s => s.isCanned && s.startAt > now);
-          futureCanned.forEach(s => { try { s.source.stop(0); } catch { /* ignore */ } });
-          sentenceScheduleRef.current = sentenceScheduleRef.current.filter(s => !(s.isCanned && s.startAt > now));
-
-          // Adjust scheduleAt to right after the currently-playing canned sentence
-          const playingCanned = sentenceScheduleRef.current
-            .filter(s => s.isCanned && s.startAt <= now)
-            .sort((a, b) => b.startAt - a.startAt)[0];
-          if (playingCanned) {
-            scheduleAt = playingCanned.endAt;
-          }
-        }
-
-        fullReplyText += (fullReplyText ? " " : "") + chunk.text;
-
-        const binaryStr = atob(chunk.audio);
-        const bytes = new Uint8Array(binaryStr.length);
-        for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
-        let audioBuffer: AudioBuffer;
-        try {
-          audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
-        } catch { return; }
-
-        if (!activeRef.current) return;
-
-        const source = ctx.createBufferSource();
-        source.buffer = audioBuffer;
-        source.connect(ctx.destination);
-        const startAt = Math.max(scheduleAt, ctx.currentTime + 0.05);
-        const endAt = startAt + audioBuffer.duration;
-        source.start(startAt);
-        sentenceScheduleRef.current.push({ text: chunk.text, startAt, endAt, source, isCanned: chunkType === "canned" });
-        scheduleAt = endAt;
-        streamingSourcesRef.current.push(source);
-        currentReplyRef.current = { text: fullReplyText };
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!activeRef.current) break;
-        lineBuffer += textDecoder.decode(value, { stream: true });
-        const lines = lineBuffer.split("\n");
-        lineBuffer = lines.pop() ?? "";
-        for (const line of lines) await processChunk(line);
-      }
-      if (lineBuffer.trim()) await processChunk(lineBuffer);
-
-      if (!activeRef.current) return;
-
-      if (fullReplyText) {
-        setTurns(prev => [...prev, { who: "HELLO" as const, text: fullReplyText }]);
-        currentReplyRef.current = { text: fullReplyText };
-      }
-
-      const remainingMs = Math.max(0, (scheduleAt - ctx.currentTime) * 1000);
-      setTimeout(() => {
+      const audio = new Audio(`data:audio/mpeg;base64,${data.audioBase64}`);
+      audioRef.current = audio;
+      const resume = () => {
         if (!activeRef.current) return;
         currentReplyRef.current = null;
-        streamingSourcesRef.current = [];
-        sentenceScheduleRef.current = [];
         afterHelloSpoke();
-      }, remainingMs + 150);
+      };
+      audio.onended = resume;
+      audio.onerror = resume;
+      setStatus("speaking");
+      await audio.play().catch(resume);
     } catch (err) {
       if (!activeRef.current) return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      stopTypingNoise();
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
       afterHelloSpoke();
     }
   };
 
-  // Keep a stub so the greeting path still compiles; recording is now speech-triggered.
   const beginListening = () => {
     setStatus("listening");
   };
