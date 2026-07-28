@@ -150,6 +150,8 @@ function LiveVoiceCall() {
   const transcriptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordingRef = useRef(false);
   const idleEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingNoiseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingNoiseActiveRef = useRef(false);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -202,9 +204,12 @@ function LiveVoiceCall() {
     if (timerRef.current) clearInterval(timerRef.current);
     if (transcriptionTimerRef.current) clearTimeout(transcriptionTimerRef.current);
     if (idleEndTimerRef.current) clearTimeout(idleEndTimerRef.current);
+    if (typingNoiseTimerRef.current) clearTimeout(typingNoiseTimerRef.current);
     timerRef.current = null;
     transcriptionTimerRef.current = null;
     idleEndTimerRef.current = null;
+    typingNoiseTimerRef.current = null;
+    typingNoiseActiveRef.current = false;
     startedAtRef.current = null;
     speechStartRef.current = null;
     lastSpeechRef.current = 0;
@@ -292,6 +297,70 @@ function LiveVoiceCall() {
     ringOnce(now + ringLen + gap, ringLen);
     const totalMs = (ringLen * 2 + gap + 0.1) * 1000;
     await new Promise<void>((resolve) => setTimeout(resolve, totalMs));
+  };
+
+  const playTypingBurst = () => {
+    const ctx = audioCtxRef.current;
+    if (!ctx || !typingNoiseActiveRef.current) return;
+    try {
+      if (ctx.state === "suspended") void ctx.resume();
+    } catch { /* ignore */ }
+
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.025, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    gain.connect(ctx.destination);
+
+    const osc = ctx.createOscillator();
+    osc.type = "square";
+    osc.frequency.setValueAtTime(900 + Math.random() * 500, now);
+    osc.frequency.exponentialRampToValueAtTime(250 + Math.random() * 150, now + 0.1);
+    osc.connect(gain);
+    osc.start(now);
+    osc.stop(now + 0.11);
+
+    const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+    const noiseData = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < noiseData.length; i += 1) {
+      noiseData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / noiseData.length, 1.6);
+    }
+    const noiseSource = ctx.createBufferSource();
+    noiseSource.buffer = noiseBuffer;
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, now);
+    noiseGain.gain.exponentialRampToValueAtTime(0.012, now + 0.008);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    noiseSource.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noiseSource.start(now);
+    noiseSource.stop(now + 0.12);
+  };
+
+  const startTypingNoise = () => {
+    if (typingNoiseActiveRef.current || !audioCtxRef.current) return;
+    typingNoiseActiveRef.current = true;
+
+    const scheduleNext = () => {
+      if (!typingNoiseActiveRef.current) return;
+      const delay = 80 + Math.random() * 220;
+      typingNoiseTimerRef.current = window.setTimeout(() => {
+        if (!typingNoiseActiveRef.current) return;
+        playTypingBurst();
+        scheduleNext();
+      }, delay);
+    };
+
+    scheduleNext();
+  };
+
+  const stopTypingNoise = () => {
+    typingNoiseActiveRef.current = false;
+    if (typingNoiseTimerRef.current) {
+      clearTimeout(typingNoiseTimerRef.current);
+      typingNoiseTimerRef.current = null;
+    }
   };
 
   const playGreeting = async () => {
@@ -534,6 +603,7 @@ function LiveVoiceCall() {
   const uploadBlobs = async (blobs: Blob[]) => {
     try {
       setStatus("thinking");
+      startTypingNoise();
       const history = turnsRef.current.map((t) => ({
         role: t.who === "CALLER" ? "user" : "model",
         text: t.text,
@@ -562,6 +632,7 @@ function LiveVoiceCall() {
       if (!activeRef.current) return;
 
       if (!prefillRes.ok || !prefillData.audioBase64) {
+        stopTypingNoise();
         if (prefillData.error && !/No speech detected/i.test(prefillData.error)) {
           setErrorMsg(prefillData.error);
         }
@@ -607,6 +678,7 @@ function LiveVoiceCall() {
 
           if (!activeRef.current) return;
           if (!fullRes.ok || !fullData.audioBase64) {
+            stopTypingNoise();
             if (fullData.error && !/No speech detected/i.test(fullData.error)) {
               setErrorMsg(fullData.error);
             }
@@ -615,6 +687,7 @@ function LiveVoiceCall() {
           }
 
           const replyText = fullData.replyText ?? "";
+          stopTypingNoise();
           setTurns((prev) => {
             const next = [...prev];
             const last = next[next.length - 1];
@@ -640,6 +713,7 @@ function LiveVoiceCall() {
           await fullAudio.play().catch(resume);
         } catch (err) {
           if (!activeRef.current) return;
+          stopTypingNoise();
           setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
           afterHelloSpoke();
         }
@@ -656,6 +730,7 @@ function LiveVoiceCall() {
       await audio.play().catch(resume);
     } catch (err) {
       if (!activeRef.current) return;
+      stopTypingNoise();
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
       afterHelloSpoke();
     }

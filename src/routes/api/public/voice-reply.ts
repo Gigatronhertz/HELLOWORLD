@@ -54,16 +54,32 @@ function buildDynamicGreeting(userText: string): string {
 
 function buildThinkingFiller(userText: string): string {
   const normalized = userText.trim().toLowerCase();
+  const bookingPhrases = [
+    "Hold on, just a moment, let me get the info for you.",
+    "Just a moment, I’m pulling that together for you.",
+    "One moment, I’m grabbing the details for you.",
+  ];
+  const supportPhrases = [
+    "Hold on, just a moment, let me get the info for you.",
+    "Just a moment, I’m sorting that out for you.",
+    "One moment, I’m looking into that for you.",
+  ];
+  const greetingPhrases = [
+    "Hold on, just a moment, let me get the info for you.",
+    "Just a moment, I’m getting that ready for you.",
+    "One moment, I’m putting that together for you.",
+  ];
+
   if (/book|appointment|schedule|calendar/.test(normalized)) {
-    return "One moment, I’m pulling that together for you.";
+    return bookingPhrases[Math.floor(Math.random() * bookingPhrases.length)];
   }
   if (/support|refund|order|problem|issue/.test(normalized)) {
-    return "One moment, I’m sorting that out for you.";
+    return supportPhrases[Math.floor(Math.random() * supportPhrases.length)];
   }
   if (/hello|hi|hey/.test(normalized)) {
-    return "One moment, I’m getting that ready for you.";
+    return greetingPhrases[Math.floor(Math.random() * greetingPhrases.length)];
   }
-  return "One moment, I’m putting that together for you.";
+  return greetingPhrases[Math.floor(Math.random() * greetingPhrases.length)];
 }
 
 type ChatMsg = { role: "user" | "model"; text: string };
