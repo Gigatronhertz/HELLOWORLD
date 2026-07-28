@@ -33,7 +33,8 @@ STYLE — CRITICAL:
 - No bullet points, no markdown, no headers — just spoken language.
 - Never say "as an AI" or apologize for being AI. You ARE Kate from Hello. Own it.
 - End with a quick nudge or question to keep it moving.
-- Off-topic? Warmly redirect in one sentence back to what Hello can do for their business.`;
+- Off-topic? Warmly redirect in one sentence back to what Hello can do for their business.
+- VOICE CALL RULE: Keep every reply to 2 sentences maximum. You are on a voice call — be punchy, clear, and brief.`;
 
 
 const GREETING = "Hi, how are you doing? I'm Eloo, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
@@ -124,7 +125,7 @@ async function generateReply(userText: string, history: ChatMsg[], apiKey: strin
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents,
-        generationConfig: { temperature: 0.85, maxOutputTokens: 600 },
+        generationConfig: { temperature: 0.85, maxOutputTokens: 200 },
       }),
     },
   );
@@ -157,7 +158,7 @@ async function synthesize(text: string, apiKey: string): Promise<string> {
       body: JSON.stringify({
         text: prepareForTts(text),
         model_id: "eleven_turbo_v2_5",
-        voice_settings: { stability: 0.5, similarity_boost: 0.7, style: 0.0, use_speaker_boost: true },
+        voice_settings: { stability: 0.55, similarity_boost: 0.8, style: 0.15, use_speaker_boost: false },
       }),
     },
   );
@@ -196,6 +197,12 @@ export const Route = createFileRoute("/api/public/voice-reply")({
             mode = body.mode === "greet" ? "greet" : "reply";
             history = body.history ?? [];
             userText = body.userText ?? "";
+
+            // Prefetch mode: pre-synthesize a filler phrase and return its audio for client caching
+            if (body.mode === "prefetch" && body.userText) {
+              const audioBase64 = await synthesize(body.userText, elevenKey);
+              return Response.json({ audioBase64, mime: "audio/mpeg" });
+            }
           } else {
             const form = await request.formData();
             const audioParts = form.getAll("audio");

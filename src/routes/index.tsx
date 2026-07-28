@@ -155,6 +155,10 @@ function LiveVoiceCall() {
   const typingNoiseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const typingNoiseActiveRef = useRef(false);
   const typingBuffersRef = useRef<AudioBuffer[]>([]);
+  // Pre-cached filler audio: phrase → base64
+  const fillerCacheRef = useRef<Map<string, string>>(new Map());
+  // Pre-fetched full reply that runs in parallel with filler playback
+  const cachedFullReplyRef = useRef<Promise<{ replyText: string; audioBase64: string } | null> | null>(null);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -257,6 +261,33 @@ function LiveVoiceCall() {
           console.error("Failed to load typing sounds", e);
         }
       }
+
+      // Pre-warm: synthesize all filler phrases in the background so they play instantly
+      void (async () => {
+        const allFillers = [
+          "Hmm, hold on a minute please, let me get that information to you.",
+          "Hmm, let me get that information for you.",
+          "Hmm, give me a second to pull up the information.",
+          "Hmm, let me get back to you on that.",
+          "Hmm, give me a second to pull up the calendar.",
+          "Hmm, hold on a minute, let me check the schedule.",
+          "Hmm, hold on a minute, please.",
+          "Hmm, give me a second.",
+          "Hmm, let me check on that for you.",
+        ];
+        for (const phrase of allFillers) {
+          if (fillerCacheRef.current.has(phrase)) continue;
+          try {
+            const res = await fetch("/api/public/voice-reply", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mode: "prefetch", userText: phrase }),
+            });
+            const data = (await res.json()) as { audioBase64?: string };
+            if (data.audioBase64) fillerCacheRef.current.set(phrase, data.audioBase64);
+          } catch { /* silent fail */ }
+        }
+      })();
       const source = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 1024;
@@ -637,10 +668,12 @@ function LiveVoiceCall() {
     try {
       setStatus("thinking");
       void startTypingNoise();
-      const history = turnsRef.current.map((t) => ({
+      // Trim history to last 6 turns (3 exchanges) to keep Gemini fast
+      const allHistory = turnsRef.current.map((t) => ({
         role: t.who === "CALLER" ? "user" : "model",
         text: t.text,
       }));
+      const history = allHistory.slice(-6);
 
       const form = new FormData();
       blobs.forEach((blob, index) => {
@@ -673,14 +706,37 @@ function LiveVoiceCall() {
         return;
       }
 
-      const fillerText = prefillData.replyText ?? "One moment, I’m getting that ready for you.";
+      const fillerText = prefillData.replyText ?? "One moment, I'm getting that ready for you.";
       const userText = prefillData.userText ?? "";
+
+      // Use pre-warmed cache to serve filler instantly if available
+      const fillerAudio = fillerCacheRef.current.get(fillerText) ?? prefillData.audioBase64!;
+
       setTurns((prev) => [
         ...prev,
         { who: "CALLER", text: userText },
         { who: "HELLO", text: fillerText },
       ]);
       currentReplyRef.current = { text: fillerText };
+
+      // 🚀 PARALLEL: fire the full Gemini+TTS request immediately — don't wait for filler to finish
+      if (prefillData.followUp) {
+        const followUpForm = new FormData();
+        followUpForm.append("history", JSON.stringify(history));
+        followUpForm.append("mode", "reply");
+        followUpForm.append("responseMode", "full");
+        followUpForm.append("userText", userText);
+        cachedFullReplyRef.current = fetch("/api/public/voice-reply", {
+          method: "POST",
+          body: followUpForm,
+        }).then(async (res) => {
+          const data = (await res.json()) as { replyText?: string; audioBase64?: string; error?: string };
+          if (!res.ok || !data.audioBase64) return null;
+          return { replyText: data.replyText ?? "", audioBase64: data.audioBase64 };
+        }).catch(() => null);
+      } else {
+        cachedFullReplyRef.current = null;
+      }
 
       const playFullReply = async () => {
         if (!activeRef.current) return;
@@ -691,33 +747,18 @@ function LiveVoiceCall() {
         }
 
         try {
-          const followUpForm = new FormData();
-          followUpForm.append("history", JSON.stringify(history));
-          followUpForm.append("mode", "reply");
-          followUpForm.append("responseMode", "full");
-          followUpForm.append("userText", userText);
-
-          const fullRes = await fetch("/api/public/voice-reply", {
-            method: "POST",
-            body: followUpForm,
-          });
-          const fullData = (await fullRes.json()) as {
-            replyText?: string;
-            audioBase64?: string;
-            error?: string;
-          };
+          // Await the pre-fired request instead of starting a new one
+          const fullData = await cachedFullReplyRef.current;
+          cachedFullReplyRef.current = null;
 
           if (!activeRef.current) return;
-          if (!fullRes.ok || !fullData.audioBase64) {
+          if (!fullData) {
             stopTypingNoise();
-            if (fullData.error && !/No speech detected/i.test(fullData.error)) {
-              setErrorMsg(fullData.error);
-            }
             afterHelloSpoke();
             return;
           }
 
-          const replyText = fullData.replyText ?? "";
+          const replyText = fullData.replyText;
           stopTypingNoise();
           setTurns((prev) => {
             const next = [...prev];
@@ -754,7 +795,7 @@ function LiveVoiceCall() {
         void playFullReply();
       };
       setStatus("speaking");
-      await playAudioFromBase64(prefillData.audioBase64, resume);
+      await playAudioFromBase64(fillerAudio, resume);
     } catch (err) {
       if (!activeRef.current) return;
       stopTypingNoise();
