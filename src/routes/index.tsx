@@ -121,7 +121,7 @@ const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short
 const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
 const MIN_SPEECH_MS = 600; // sustained speech needed to count as utterance
 const BARGE_IN_THRESHOLD = 0.03; // lower threshold so a normal voice can interrupt HELLO
-const BARGE_IN_SUSTAIN_MS = 500; // sustain for half a sec to avoid noise interruption
+const BARGE_IN_SUSTAIN_MS = 220; // sustain for 220ms — fast enough for real speech, immune to transient noise
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");
@@ -157,8 +157,6 @@ function LiveVoiceCall() {
   const typingBuffersRef = useRef<AudioBuffer[]>([]);
   // Pre-cached filler audio: phrase → base64
   const fillerCacheRef = useRef<Map<string, string>>(new Map());
-  // Pre-fetched full reply that runs in parallel with filler playback
-  const cachedFullReplyRef = useRef<Promise<{ replyText: string; audioBase64: string } | null> | null>(null);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -634,8 +632,7 @@ function LiveVoiceCall() {
             bargeStartRef.current = null;
             interruptHello();
           }
-        } else if (s !== "speaking") {
-          bargeStartRef.current = null;
+          // Do NOT reset bargeStart here — rms may dip between frames momentarily
         }
       } else {
         bargeStartRef.current = null;
@@ -664,138 +661,93 @@ function LiveVoiceCall() {
     rafRef.current = requestAnimationFrame(tick);
   };
 
+  const FILLER_PHRASES = [
+    "Hmm, let me get that information for you.",
+    "Hmm, give me a second to pull up the information.",
+    "Hmm, let me get back to you on that.",
+    "Hmm, hold on a minute, please.",
+    "Hmm, give me a second.",
+    "Hmm, let me check on that for you.",
+  ];
+
   const uploadBlobs = async (blobs: Blob[]) => {
     try {
       setStatus("thinking");
-      void startTypingNoise();
-      // Trim history to last 6 turns (3 exchanges) to keep Gemini fast
+
       const allHistory = turnsRef.current.map((t) => ({
         role: t.who === "CALLER" ? "user" : "model",
         text: t.text,
       }));
       const history = allHistory.slice(-6);
 
+      // ── STEP 1: Immediately play a cached filler (zero server round-trip) ──
+      // Use blob size as a proxy for speech length: small = short query = skip filler
+      const totalSize = blobs.reduce((sum, b) => sum + b.size, 0);
+      const cachedPhrases = FILLER_PHRASES.filter(p => fillerCacheRef.current.has(p));
+      const useFiller = totalSize > 10000 && cachedPhrases.length > 0 && Math.random() > 0.35;
+
+      let chosenFiller = "";
+      let fillerFinished: Promise<void> = Promise.resolve();
+
+      if (useFiller) {
+        chosenFiller = cachedPhrases[Math.floor(Math.random() * cachedPhrases.length)];
+        const fillerAudio = fillerCacheRef.current.get(chosenFiller)!;
+        void startTypingNoise();
+        // Play filler immediately — user hears something before we even hit the network
+        fillerFinished = new Promise<void>(resolve => {
+          currentReplyRef.current = { text: chosenFiller };
+          void playAudioFromBase64(fillerAudio, resolve);
+        });
+        setStatus("speaking");
+      }
+
+      // ── STEP 2: Fire ONE server request (STT + Gemini + TTS) in parallel ──
       const form = new FormData();
-      blobs.forEach((blob, index) => {
-        form.append("audio", blob, `input-${index + 1}.webm`);
-      });
+      blobs.forEach((blob, i) => form.append("audio", blob, `input-${i + 1}.webm`));
       form.append("history", JSON.stringify(history));
       form.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
-      form.append("responseMode", "fast");
+      // No responseMode → server does full STT + LLM + TTS in one shot
 
-      const prefillRes = await fetch("/api/public/voice-reply", {
-        method: "POST",
-        body: form,
-      });
-      const prefillData = (await prefillRes.json()) as {
-        userText?: string;
-        replyText?: string;
-        audioBase64?: string;
-        error?: string;
-        followUp?: boolean;
-      };
+      const fullReplyPromise = fetch("/api/public/voice-reply", { method: "POST", body: form })
+        .then(async (res) => {
+          const data = (await res.json()) as { userText?: string; replyText?: string; audioBase64?: string; error?: string };
+          if (!res.ok || !data.audioBase64) return null;
+          return { userText: data.userText ?? "", replyText: data.replyText ?? "", audioBase64: data.audioBase64 };
+        })
+        .catch(() => null);
+
+      // ── STEP 3: Wait for BOTH filler audio to finish AND full reply to arrive ──
+      const [fullData] = await Promise.all([fullReplyPromise, fillerFinished]);
 
       if (!activeRef.current) return;
 
-      if (!prefillRes.ok || !prefillData.audioBase64) {
-        stopTypingNoise();
-        if (prefillData.error && !/No speech detected/i.test(prefillData.error)) {
-          setErrorMsg(prefillData.error);
-        }
+      stopTypingNoise();
+      currentReplyRef.current = null;
+
+      if (!fullData) {
         afterHelloSpoke();
         return;
       }
 
-      const fillerText = prefillData.replyText ?? "One moment, I'm getting that ready for you.";
-      const userText = prefillData.userText ?? "";
-
-      // Use pre-warmed cache to serve filler instantly if available
-      const fillerAudio = fillerCacheRef.current.get(fillerText) ?? prefillData.audioBase64!;
-
-      setTurns((prev) => [
-        ...prev,
-        { who: "CALLER", text: userText },
-        { who: "HELLO", text: fillerText },
-      ]);
-      currentReplyRef.current = { text: fillerText };
-
-      // 🚀 PARALLEL: fire the full Gemini+TTS request immediately — don't wait for filler to finish
-      if (prefillData.followUp) {
-        const followUpForm = new FormData();
-        followUpForm.append("history", JSON.stringify(history));
-        followUpForm.append("mode", "reply");
-        followUpForm.append("responseMode", "full");
-        followUpForm.append("userText", userText);
-        cachedFullReplyRef.current = fetch("/api/public/voice-reply", {
-          method: "POST",
-          body: followUpForm,
-        }).then(async (res) => {
-          const data = (await res.json()) as { replyText?: string; audioBase64?: string; error?: string };
-          if (!res.ok || !data.audioBase64) return null;
-          return { replyText: data.replyText ?? "", audioBase64: data.audioBase64 };
-        }).catch(() => null);
-      } else {
-        cachedFullReplyRef.current = null;
-      }
-
-      const playFullReply = async () => {
-        if (!activeRef.current) return;
-        currentReplyRef.current = null;
-        if (!prefillData.followUp) {
-          afterHelloSpoke();
-          return;
+      // ── STEP 4: Update transcript and play real reply ──
+      const { userText, replyText } = fullData;
+      setTurns((prev) => {
+        const withUser = [...prev, { who: "CALLER" as const, text: userText }];
+        // If we showed a filler turn, replace it; otherwise just append
+        if (chosenFiller) {
+          return [...withUser, { who: "HELLO" as const, text: replyText }];
         }
-
-        try {
-          // Await the pre-fired request instead of starting a new one
-          const fullData = await cachedFullReplyRef.current;
-          cachedFullReplyRef.current = null;
-
-          if (!activeRef.current) return;
-          if (!fullData) {
-            stopTypingNoise();
-            afterHelloSpoke();
-            return;
-          }
-
-          const replyText = fullData.replyText;
-          stopTypingNoise();
-          setTurns((prev) => {
-            const next = [...prev];
-            const last = next[next.length - 1];
-            if (last?.who === "HELLO" && last.text === fillerText) {
-              next[next.length - 1] = { who: "HELLO", text: replyText };
-            } else {
-              next.push({ who: "HELLO", text: replyText });
-            }
-            return next;
-          });
-          currentReplyRef.current = { text: replyText };
-
-          const resume = () => {
-            if (!activeRef.current) return;
-            stopTypingNoise();
-            currentReplyRef.current = null;
-            afterHelloSpoke();
-          };
-          setStatus("speaking");
-          await playAudioFromBase64(fullData.audioBase64, resume);
-        } catch (err) {
-          if (!activeRef.current) return;
-          stopTypingNoise();
-          setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
-          afterHelloSpoke();
-        }
-      };
+        return [...withUser, { who: "HELLO" as const, text: replyText }];
+      });
+      currentReplyRef.current = { text: replyText };
 
       const resume = () => {
         if (!activeRef.current) return;
-        stopTypingNoise();
         currentReplyRef.current = null;
-        void playFullReply();
+        afterHelloSpoke();
       };
       setStatus("speaking");
-      await playAudioFromBase64(fillerAudio, resume);
+      await playAudioFromBase64(fullData.audioBase64, resume);
     } catch (err) {
       if (!activeRef.current) return;
       stopTypingNoise();
