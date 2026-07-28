@@ -38,6 +38,19 @@ STYLE — CRITICAL:
 
 const GREETING = "Hello, and welcome to Hello! My name is Kate, and I'll be walking you through Hello, the platform, and the services we render today. What would you like to explore first?";
 
+function buildDynamicGreeting(userText: string): string {
+  const normalized = userText.trim().toLowerCase();
+  if (/hello|hi|hey/.test(normalized)) {
+    return "Hello! I’m Kate, and I’ll help you explore Hello. What would you like to look at first?";
+  }
+  if (/book|appointment|schedule|calendar/.test(normalized)) {
+    return "Absolutely — I can help with bookings and scheduling. I’m Kate, and I’m here to walk you through Hello. What would you like to book?";
+  }
+  if (/support|refund|order|problem|issue/.test(normalized)) {
+    return "Absolutely — I can help with support and follow-up questions. I’m Kate, and I’ll walk you through Hello. What do you need help with?";
+  }
+  return GREETING;
+}
 
 type ChatMsg = { role: "user" | "model"; text: string };
 
@@ -103,7 +116,7 @@ async function synthesize(text: string, apiKey: string): Promise<string> {
       body: JSON.stringify({
         text: prepareForTts(text),
         model_id: "eleven_turbo_v2_5",
-        voice_settings: { stability: 0.5, similarity_boost: 0.75, style: 0.35, use_speaker_boost: true },
+        voice_settings: { stability: 0.8, similarity_boost: 0.7, style: 0.2, use_speaker_boost: true },
       }),
     },
   );
@@ -136,17 +149,20 @@ export const Route = createFileRoute("/api/public/voice-reply")({
           let mode: "greet" | "reply" = "reply";
 
           if (contentType.includes("application/json")) {
-            const body = (await request.json()) as { mode?: string; history?: ChatMsg[] };
+            const body = (await request.json()) as { mode?: string; history?: ChatMsg[]; userText?: string };
             mode = body.mode === "greet" ? "greet" : "reply";
             history = body.history ?? [];
+            userText = body.userText ?? "";
           } else {
             const form = await request.formData();
             const audioParts = form.getAll("audio");
             const historyRaw = form.get("history");
+            const modeRaw = form.get("mode");
             const audioFiles = audioParts.filter((part): part is File => part instanceof File);
             if (audioFiles.length === 0) {
               return Response.json({ error: "Missing audio" }, { status: 400 });
             }
+            mode = modeRaw === "greet" ? "greet" : "reply";
             history = historyRaw ? (JSON.parse(String(historyRaw)) as ChatMsg[]) : [];
             const transcriptParts: string[] = [];
             for (const audio of audioFiles) {
@@ -160,7 +176,9 @@ export const Route = createFileRoute("/api/public/voice-reply")({
           }
 
           const replyText =
-            mode === "greet" ? GREETING : await generateReply(userText, history, geminiKey);
+            mode === "greet"
+              ? buildDynamicGreeting(userText)
+              : await generateReply(userText, history, geminiKey);
           const audioBase64 = await synthesize(replyText, elevenKey);
 
           return Response.json({

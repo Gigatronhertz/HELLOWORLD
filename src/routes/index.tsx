@@ -250,7 +250,8 @@ function LiveVoiceCall() {
       vadLoop();
       await playRingTone();
       if (!activeRef.current) return;
-      await playGreeting();
+      setStatus("listening");
+      beginListening();
     } catch (err) {
       setErrorMsg(
         err instanceof Error && err.name === "NotAllowedError"
@@ -543,6 +544,7 @@ function LiveVoiceCall() {
         form.append("audio", blob, `input-${index + 1}.webm`);
       });
       form.append("history", JSON.stringify(history));
+      form.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
 
       const res = await fetch("/api/public/voice-reply", {
         method: "POST",
