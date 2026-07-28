@@ -118,8 +118,8 @@ const SPEECH_CONTINUE_THRESHOLD = 0.018; // softer follow-up words still keep th
 const SEGMENT_SILENCE_MS = 450; // close a small recording segment after a short pause
 const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
 const MIN_SPEECH_MS = 650; // must speak at least this long to count as an utterance
-const BARGE_IN_THRESHOLD = 0.07; // sustained loudness to consider interrupting HELLO
-const BARGE_IN_SUSTAIN_MS = 1100; // full ~1s of sustained speech before we cut her off
+const BARGE_IN_THRESHOLD = 0.03; // lower threshold so a normal voice can interrupt HELLO
+const BARGE_IN_SUSTAIN_MS = 400; // interrupt after a short, clear burst of speech
 
 function LiveVoiceCall() {
   const [status, setStatus] = useState<Status>("idle");
@@ -299,12 +299,11 @@ function LiveVoiceCall() {
     await new Promise<void>((resolve) => setTimeout(resolve, totalMs));
   };
 
-  const playTypingBurst = () => {
+  const playTypingBurst = async () => {
     const ctx = audioCtxRef.current;
     if (!ctx || !typingNoiseActiveRef.current) return;
-    try {
-      if (ctx.state === "suspended") void ctx.resume();
-    } catch { /* ignore */ }
+    const ready = await ensureAudioContextReady();
+    if (!ready) return;
 
     const now = ctx.currentTime;
     const gain = ctx.createGain();
@@ -338,16 +337,17 @@ function LiveVoiceCall() {
     noiseSource.stop(now + 0.12);
   };
 
-  const startTypingNoise = () => {
+  const startTypingNoise = async () => {
     if (typingNoiseActiveRef.current || !audioCtxRef.current) return;
     typingNoiseActiveRef.current = true;
+    await ensureAudioContextReady();
 
     const scheduleNext = () => {
       if (!typingNoiseActiveRef.current) return;
       const delay = 80 + Math.random() * 220;
       typingNoiseTimerRef.current = window.setTimeout(() => {
         if (!typingNoiseActiveRef.current) return;
-        playTypingBurst();
+        void playTypingBurst();
         scheduleNext();
       }, delay);
     };
@@ -361,6 +361,44 @@ function LiveVoiceCall() {
       clearTimeout(typingNoiseTimerRef.current);
       typingNoiseTimerRef.current = null;
     }
+  };
+
+  const ensureAudioContextReady = async () => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return false;
+    if (ctx.state === "suspended") {
+      try {
+        await ctx.resume();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const playAudioFromBase64 = async (base64: string, onEnded: () => void) => {
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.src = `data:audio/mpeg;base64,${base64}`;
+    audioRef.current = audio;
+    audio.onended = onEnded;
+    audio.onerror = onEnded;
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const finish = () => resolve();
+        const fail = () => reject(new Error("Audio playback failed"));
+        audio.addEventListener("canplaythrough", finish, { once: true });
+        audio.addEventListener("loadedmetadata", finish, { once: true });
+        audio.addEventListener("error", fail, { once: true });
+        audio.load();
+      });
+      await audio.play();
+    } catch {
+      onEnded();
+    }
+
+    return audio;
   };
 
   const playGreeting = async () => {
@@ -380,17 +418,14 @@ function LiveVoiceCall() {
       const replyText = data.replyText ?? "";
       setTurns((prev) => [...prev, { who: "HELLO", text: replyText }]);
       currentReplyRef.current = { text: replyText };
-      const audio = new Audio(`data:audio/mpeg;base64,${data.audioBase64}`);
-      audioRef.current = audio;
       const resume = () => {
         if (!activeRef.current) return;
+        stopTypingNoise();
         currentReplyRef.current = null;
         afterHelloSpoke();
       };
-      audio.onended = resume;
-      audio.onerror = resume;
       setStatus("speaking");
-      await audio.play().catch(resume);
+      await playAudioFromBase64(data.audioBase64, resume);
     } catch {
       if (!activeRef.current) return;
       setStatus("listening");
@@ -510,6 +545,7 @@ function LiveVoiceCall() {
   const interruptHello = () => {
     const audio = audioRef.current;
     const reply = currentReplyRef.current;
+    stopTypingNoise();
     if (audio && reply) {
       const ratio = audio.duration > 0 ? Math.min(1, audio.currentTime / audio.duration) : 0;
       const spokenChars = Math.max(0, Math.floor(reply.text.length * ratio));
@@ -563,8 +599,8 @@ function LiveVoiceCall() {
 
         if (s === "listening") setStatus("speaking-user");
 
-        // Barge-in: only cut HELLO off after sustained loud speech (~1s)
-        if (s === "speaking" && rms > BARGE_IN_THRESHOLD) {
+        // Barge-in: cut HELLO off as soon as the user starts speaking clearly.
+        if ((s === "speaking" || s === "thinking") && rms > BARGE_IN_THRESHOLD) {
           if (bargeStartRef.current == null) bargeStartRef.current = now;
           if (now - bargeStartRef.current > BARGE_IN_SUSTAIN_MS) {
             bargeStartRef.current = null;
@@ -603,7 +639,7 @@ function LiveVoiceCall() {
   const uploadBlobs = async (blobs: Blob[]) => {
     try {
       setStatus("thinking");
-      startTypingNoise();
+      void startTypingNoise();
       const history = turnsRef.current.map((t) => ({
         role: t.who === "CALLER" ? "user" : "model",
         text: t.text,
@@ -649,8 +685,6 @@ function LiveVoiceCall() {
       ]);
       currentReplyRef.current = { text: fillerText };
 
-      const audio = new Audio(`data:audio/mpeg;base64,${prefillData.audioBase64}`);
-      audioRef.current = audio;
       const playFullReply = async () => {
         if (!activeRef.current) return;
         currentReplyRef.current = null;
@@ -700,17 +734,14 @@ function LiveVoiceCall() {
           });
           currentReplyRef.current = { text: replyText };
 
-          const fullAudio = new Audio(`data:audio/mpeg;base64,${fullData.audioBase64}`);
-          audioRef.current = fullAudio;
           const resume = () => {
             if (!activeRef.current) return;
+            stopTypingNoise();
             currentReplyRef.current = null;
             afterHelloSpoke();
           };
-          fullAudio.onended = resume;
-          fullAudio.onerror = resume;
           setStatus("speaking");
-          await fullAudio.play().catch(resume);
+          await playAudioFromBase64(fullData.audioBase64, resume);
         } catch (err) {
           if (!activeRef.current) return;
           stopTypingNoise();
@@ -721,13 +752,12 @@ function LiveVoiceCall() {
 
       const resume = () => {
         if (!activeRef.current) return;
+        stopTypingNoise();
         currentReplyRef.current = null;
         void playFullReply();
       };
-      audio.onended = resume;
-      audio.onerror = resume;
       setStatus("speaking");
-      await audio.play().catch(resume);
+      await playAudioFromBase64(prefillData.audioBase64, resume);
     } catch (err) {
       if (!activeRef.current) return;
       stopTypingNoise();
