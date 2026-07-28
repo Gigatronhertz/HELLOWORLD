@@ -311,8 +311,7 @@ function LiveVoiceCall() {
       vadLoop();
       await playRingTone();
       if (!activeRef.current) return;
-      setStatus("listening");
-      beginListening();
+      await playGreeting();
     } catch (err) {
       setErrorMsg(
         err instanceof Error && err.name === "NotAllowedError"
@@ -443,33 +442,100 @@ function LiveVoiceCall() {
 
   const playGreeting = async () => {
     try {
-      const res = await fetch("/api/public/voice-reply", {
+      setStatus("thinking");
+      const form = new FormData();
+      form.append("mode", "greet");
+
+      const abortCtrl = new AbortController();
+      streamAbortRef.current = abortCtrl;
+
+      const res = await fetch("/api/public/voice-stream", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "greet", history: [] }),
+        body: form,
+        signal: abortCtrl.signal,
       });
-      const data = (await res.json()) as { replyText?: string; audioBase64?: string; error?: string };
+
       if (!activeRef.current) return;
-      if (!res.ok || !data.audioBase64) {
+      if (!res.ok || !res.body) {
         setStatus("listening");
-        beginListening();
+        afterHelloSpoke();
         return;
       }
-      const replyText = data.replyText ?? "";
-      setTurns((prev) => [...prev, { who: "HELLO", text: replyText }]);
-      currentReplyRef.current = { text: replyText };
-      const resume = () => {
-        if (!activeRef.current) return;
-        stopTypingNoise();
-        currentReplyRef.current = null;
-        afterHelloSpoke();
-      };
+
+      const ctx = audioCtxRef.current!;
+      await ctx.resume();
+
+      const reader = res.body.getReader();
+      const textDecoder = new TextDecoder();
+      let lineBuffer = "";
+      let fullReplyText = "";
+      let scheduleAt = ctx.currentTime + 0.15;
+
+      streamingSourcesRef.current = [];
+      sentenceScheduleRef.current = [];
       setStatus("speaking");
-      await playAudioFromBase64(data.audioBase64, resume);
+
+      const processChunk = async (line: string) => {
+        if (!line.trim() || !activeRef.current) return;
+        let chunk: { text: string; audio: string; final?: boolean };
+        try { chunk = JSON.parse(line); } catch { return; }
+
+        if (!chunk.audio) return;
+
+        fullReplyText += (fullReplyText ? " " : "") + chunk.text;
+
+        const binaryStr = atob(chunk.audio);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+        let audioBuffer: AudioBuffer;
+        try {
+          audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+        } catch { return; }
+
+        if (!activeRef.current) return;
+
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        const startAt = Math.max(scheduleAt, ctx.currentTime + 0.05);
+        const endAt = startAt + audioBuffer.duration;
+        source.start(startAt);
+        sentenceScheduleRef.current.push({ text: chunk.text, startAt, endAt, source, isCanned: true });
+        scheduleAt = endAt;
+        streamingSourcesRef.current.push(source);
+        currentReplyRef.current = { text: fullReplyText };
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!activeRef.current) break;
+        lineBuffer += textDecoder.decode(value, { stream: true });
+        const lines = lineBuffer.split("\n");
+        lineBuffer = lines.pop() ?? "";
+        for (const line of lines) await processChunk(line);
+      }
+      if (lineBuffer.trim()) await processChunk(lineBuffer);
+
+      if (!activeRef.current) return;
+
+      if (fullReplyText) {
+        setTurns(prev => [...prev, { who: "HELLO" as const, text: fullReplyText }]);
+        currentReplyRef.current = { text: fullReplyText };
+      }
+
+      const remainingMs = Math.max(0, (scheduleAt - ctx.currentTime) * 1000);
+      setTimeout(() => {
+        if (!activeRef.current) return;
+        currentReplyRef.current = null;
+        streamingSourcesRef.current = [];
+        sentenceScheduleRef.current = [];
+        afterHelloSpoke();
+      }, remainingMs + 150);
     } catch {
       if (!activeRef.current) return;
       setStatus("listening");
-      beginListening();
+      afterHelloSpoke();
     }
   };
 
