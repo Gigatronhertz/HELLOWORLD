@@ -118,7 +118,7 @@ function fmt(s: number) {
 const SPEECH_START_THRESHOLD = 0.04; // lowered to catch normal speaking volumes
 const SPEECH_CONTINUE_THRESHOLD = 0.02; // softer follow-up words still keep the turn alive
 const SEGMENT_SILENCE_MS = 600; // close a small recording segment after a short pause
-const TRANSCRIPTION_IDLE_DELAY_MS = 2000; // only send to STT after 2s with no more speech
+const TRANSCRIPTION_IDLE_DELAY_MS = 600; // send to STT after 600ms of silence — fast without cutting off speech
 const MIN_SPEECH_MS = 600; // sustained speech needed to count as utterance
 const BARGE_IN_THRESHOLD = 0.038; // just below SPEECH_START_THRESHOLD so any detected speech can interrupt
 const BARGE_IN_SUSTAIN_MS = 320; // 320ms of sustained voice triggers interrupt — deliberate but responsive
@@ -157,6 +157,10 @@ function LiveVoiceCall() {
   const typingBuffersRef = useRef<AudioBuffer[]>([]);
   // Pre-cached filler audio: phrase → base64
   const fillerCacheRef = useRef<Map<string, string>>(new Map());
+  // Streaming playback state
+  const streamingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const sentenceScheduleRef = useRef<Array<{ text: string; startAt: number }>>([]);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -569,18 +573,42 @@ function LiveVoiceCall() {
   // User has spoken loud + long enough to interrupt HELLO mid-sentence.
   // Truncate her transcript to what she actually said; recording continues.
   const interruptHello = () => {
-    const audio = audioRef.current;
-    const reply = currentReplyRef.current;
     stopTypingNoise();
-    if (audio && reply) {
-      const ratio = audio.duration > 0 ? Math.min(1, audio.currentTime / audio.duration) : 0;
-      const spokenChars = Math.max(0, Math.floor(reply.text.length * ratio));
-      const spoken = reply.text.slice(0, spokenChars).trimEnd();
-      setTurns((prev) => {
+
+    // Stop all Web Audio streaming sources
+    const ctx = audioCtxRef.current;
+    const now = ctx ? ctx.currentTime : 0;
+    // Figure out which sentences were actually spoken by the time of interrupt
+    const spokenSentences = sentenceScheduleRef.current
+      .filter(s => s.startAt <= now)
+      .map(s => s.text);
+    const spokenText = spokenSentences.join(" ").trim();
+
+    streamingSourcesRef.current.forEach(s => { try { s.stop(0); } catch { /* ignore */ } });
+    streamingSourcesRef.current = [];
+    sentenceScheduleRef.current = [];
+
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+
+    // Also pause any legacy HTML audio
+    try { audioRef.current?.pause(); } catch { /* ignore */ }
+    audioRef.current = null;
+
+    // Truncate transcript to what was actually spoken
+    const reply = currentReplyRef.current;
+    if (reply) {
+      const displayText = spokenText || (() => {
+        // Fallback: estimate from HTML audio progress if no sentence schedule
+        const audio = audioRef.current as HTMLAudioElement | null;
+        const ratio = audio && audio.duration > 0 ? Math.min(1, audio.currentTime / audio.duration) : 0;
+        return reply.text.slice(0, Math.floor(reply.text.length * ratio)).trimEnd();
+      })();
+      setTurns(prev => {
         const next = [...prev];
         for (let i = next.length - 1; i >= 0; i--) {
           if (next[i].who === "HELLO") {
-            next[i] = { who: "HELLO", text: spoken ? `${spoken}…` : "…" };
+            next[i] = { who: "HELLO", text: displayText ? `${displayText}…` : "…" };
             break;
           }
         }
@@ -588,8 +616,6 @@ function LiveVoiceCall() {
       });
     }
     currentReplyRef.current = null;
-    try { audio?.pause(); } catch { /* ignore */ }
-    audioRef.current = null;
     setStatus("speaking-user");
   };
 
@@ -665,57 +691,116 @@ function LiveVoiceCall() {
     try {
       setStatus("thinking");
 
-      const allHistory = turnsRef.current.map((t) => ({
-        role: t.who === "CALLER" ? "user" : "model",
-        text: t.text,
-      }));
-      const history = allHistory.slice(-6);
+      const history = turnsRef.current
+        .map(t => ({ role: t.who === "CALLER" ? "user" : "model", text: t.text }))
+        .slice(-6);
 
-      // ── STEP 1: Fire ONE server request (STT + Gemini + TTS) ──
       const form = new FormData();
       blobs.forEach((blob, i) => form.append("audio", blob, `input-${i + 1}.webm`));
       form.append("history", JSON.stringify(history));
       form.append("mode", turnsRef.current.length === 0 ? "greet" : "reply");
-      // No responseMode → server does full STT + LLM + TTS in one shot
 
-      const fullReplyPromise = fetch("/api/public/voice-reply", { method: "POST", body: form })
-        .then(async (res) => {
-          const data = (await res.json()) as { userText?: string; replyText?: string; audioBase64?: string; error?: string };
-          if (!res.ok || !data.audioBase64) return null;
-          return { userText: data.userText ?? "", replyText: data.replyText ?? "", audioBase64: data.audioBase64 };
-        })
-        .catch(() => null);
+      const abortCtrl = new AbortController();
+      streamAbortRef.current = abortCtrl;
 
-      const fullData = await fullReplyPromise;
+      const res = await fetch("/api/public/voice-stream", {
+        method: "POST",
+        body: form,
+        signal: abortCtrl.signal,
+      });
 
       if (!activeRef.current) return;
-
-      stopTypingNoise();
-      currentReplyRef.current = null;
-
-      if (!fullData) {
+      if (!res.ok || !res.body) {
         afterHelloSpoke();
         return;
       }
 
-      // ── STEP 2: Update transcript and play real reply ──
-      const { userText, replyText } = fullData;
-      setTurns((prev) => [
-        ...prev,
-        { who: "CALLER" as const, text: userText },
-        { who: "HELLO" as const, text: replyText },
-      ]);
-      currentReplyRef.current = { text: replyText };
+      const ctx = audioCtxRef.current!;
+      await ctx.resume();
 
-      const resume = () => {
+      const reader = res.body.getReader();
+      const textDecoder = new TextDecoder();
+      let lineBuffer = "";
+      let userTextAdded = false;
+      let fullReplyText = "";
+      // Schedule audio a tiny bit ahead so decoding doesn't cause gaps
+      let scheduleAt = ctx.currentTime + 0.15;
+
+      streamingSourcesRef.current = [];
+      sentenceScheduleRef.current = [];
+      setStatus("speaking");
+
+      const processChunk = async (line: string) => {
+        if (!line.trim() || !activeRef.current) return;
+        let chunk: { userText?: string; text: string; audio: string; final?: boolean };
+        try { chunk = JSON.parse(line); } catch { return; }
+
+        // First chunk carries userText
+        if (!userTextAdded && chunk.userText) {
+          setTurns(prev => [...prev, { who: "CALLER" as const, text: chunk.userText! }]);
+          userTextAdded = true;
+        }
+
+        // Empty sentinel chunk (final marker with no audio)
+        if (!chunk.audio) return;
+
+        fullReplyText += (fullReplyText ? " " : "") + chunk.text;
+
+        // Decode MP3 → AudioBuffer via Web Audio API
+        const binaryStr = atob(chunk.audio);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
+        let audioBuffer: AudioBuffer;
+        try {
+          audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+        } catch { return; }
+
+        if (!activeRef.current) return;
+
+        // Schedule seamless playback
+        const source = ctx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(ctx.destination);
+        const startAt = Math.max(scheduleAt, ctx.currentTime + 0.05);
+        source.start(startAt);
+        sentenceScheduleRef.current.push({ text: chunk.text, startAt });
+        scheduleAt = startAt + audioBuffer.duration;
+        streamingSourcesRef.current.push(source);
+        currentReplyRef.current = { text: fullReplyText };
+      };
+
+      // Read NDJSON stream
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!activeRef.current) break;
+        lineBuffer += textDecoder.decode(value, { stream: true });
+        const lines = lineBuffer.split("\n");
+        lineBuffer = lines.pop() ?? "";
+        for (const line of lines) await processChunk(line);
+      }
+      if (lineBuffer.trim()) await processChunk(lineBuffer);
+
+      if (!activeRef.current) return;
+
+      // Update transcript with full reply text
+      if (fullReplyText) {
+        setTurns(prev => [...prev, { who: "HELLO" as const, text: fullReplyText }]);
+        currentReplyRef.current = { text: fullReplyText };
+      }
+
+      // Wait for all scheduled audio to finish, then hand back to listener
+      const remainingMs = Math.max(0, (scheduleAt - ctx.currentTime) * 1000);
+      setTimeout(() => {
         if (!activeRef.current) return;
         currentReplyRef.current = null;
+        streamingSourcesRef.current = [];
+        sentenceScheduleRef.current = [];
         afterHelloSpoke();
-      };
-      setStatus("speaking");
-      await playAudioFromBase64(fullData.audioBase64, resume);
+      }, remainingMs + 150);
     } catch (err) {
       if (!activeRef.current) return;
+      if (err instanceof Error && err.name === "AbortError") return;
       stopTypingNoise();
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
       afterHelloSpoke();
