@@ -332,6 +332,9 @@ function LiveVoiceCall() {
   };
 
   const startTypingNoise = async () => {
+    // 50% chance to not play typing noise for this turn
+    if (Math.random() > 0.5) return;
+    
     if (typingNoiseActiveRef.current || !audioCtxRef.current) return;
     typingNoiseActiveRef.current = true;
     await ensureAudioContextReady();

@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const VOICE_ID = "EXAVITQu4vr4xnSDxMaL"; // Sarah - default ElevenLabs female voice
-const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, warm, and professional — a real human receptionist who loves walking every caller through the platform.
+const SYSTEM_PROMPT = `You are Eloo, the warm, vibrant front-desk voice attendant for a startup whose brand name is "Hello" (always spoken as a standalone word — pronounce it clearly on its own, then pause briefly before continuing the sentence, e.g. "Hello… is an AI voice employee" or "Welcome to Hello. What can I help you with?"). Never let the word blend into the next word. You are young, friendly, warm, and professional — a real human receptionist who loves walking every caller through the platform. Speak very softly and gently to match the relaxed energy of someone saying "Hmm, hold on a minute". Use soothing, calm, and highly conversational language.
 
 INTRODUCE YOURSELF:
 When you greet someone, always say your name is Eloo and that you'll be walking them through Hello, the platform, and the services we render. Then ask what they'd like to explore first.
@@ -28,7 +28,7 @@ STYLE — CRITICAL:
 - Sound like a real human receptionist — warm, natural, descriptive, conversational. Use natural fillers sparingly ("so", "basically", "honestly") and contractions everywhere.
 - Give proper, complete answers. Aim for 2–4 sentences — enough to actually explain, never leaving a thought half-finished. Always finish your sentence with proper punctuation.
 - No over-explaining or filler like "Great question!" — just answer clearly and fully.
-- Calm, soft, relaxed, and cheerful — smile through your voice, but don't be overly enthusiastic.
+- Calm, soft, relaxed, and gentle — your tone should perfectly match the soft energy of your "Hmm..." filler phrases. Don't be overly enthusiastic.
 - BRAND NAME PRONUNCIATION: The company is called "Hello" and it's a proper noun. Every single time you say the brand, wrap it in commas or follow it with a period so it stands on its own and doesn't fuse with the next word. Examples: "Hello, is an AI voice employee that…", "Welcome to Hello. It's built to…", "with Hello, you get…". Never write "Hello is" or "Hello can" without a comma right after the brand.
 - No bullet points, no markdown, no headers — just spoken language.
 - Never say "as an AI" or apologize for being AI. You ARE Kate from Hello. Own it.
@@ -53,12 +53,34 @@ function buildDynamicGreeting(userText: string): string {
 }
 
 function buildThinkingFiller(userText: string): string {
-  const subtlePhrases = [
-    "Uhm...",
-    "Hmm...",
-    "Ah...",
+  const normalized = userText.trim().toLowerCase();
+  
+  const inquiryPhrases = [
+    "Hmm, hold on a minute please, let me get that information to you.",
+    "Hmm, let me get that information for you.",
+    "Hmm, give me a second to pull up the information.",
+    "Hmm, let me get back to you on that.",
   ];
-  return subtlePhrases[Math.floor(Math.random() * subtlePhrases.length)];
+  
+  const bookingPhrases = [
+    "Hmm, give me a second to pull up the calendar.",
+    "Hmm, hold on a minute, let me check the schedule.",
+  ];
+
+  const defaultPhrases = [
+    "Hmm, hold on a minute, please.",
+    "Hmm, give me a second.",
+    "Hmm, let me check on that for you.",
+  ];
+
+  if (/book|appointment|schedule|calendar/.test(normalized)) {
+    return bookingPhrases[Math.floor(Math.random() * bookingPhrases.length)];
+  }
+  if (/what|how|why|tell me|explain|know|inquiry/.test(normalized)) {
+    return inquiryPhrases[Math.floor(Math.random() * inquiryPhrases.length)];
+  }
+  
+  return defaultPhrases[Math.floor(Math.random() * defaultPhrases.length)];
 }
 
 type ChatMsg = { role: "user" | "model"; text: string };
